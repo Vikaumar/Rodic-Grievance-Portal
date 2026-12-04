@@ -1,0 +1,16 @@
+{
+  "name": "contractor-grievance-portal",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev -w @grievance/api",
+    "dev:web": "npm run dev -w @grievance/web",
+    "build": "npm run build -w @grievance/api && npm run build -w @grievance/web",
+    "test": "npm run test -w @grievance/api",
+    "seed": "npm run seed -w @grievance/api"
+  }
+}
