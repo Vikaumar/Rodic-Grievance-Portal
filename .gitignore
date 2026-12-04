@@ -7,4 +7,3 @@ dist/
 uploads/
 coverage/
 *.log
-*.tsbuildinfo

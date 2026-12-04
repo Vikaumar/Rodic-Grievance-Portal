@@ -9,7 +9,7 @@ This document summarizes the implemented web, API, scheduler, and persistence bo
 flowchart TD
     subgraph ClientLayer["Client Layer"]
         Browser["Desktop or mobile browser"]
-        Portal["React and TypeScript portal"]
+        Portal["React and JavaScript portal"]
     end
     subgraph AppLayer["Application Layer"]
         Api["Express REST API"]
@@ -36,9 +36,9 @@ flowchart TD
 
 | Layer | Technology | Version | Purpose |
 | --- | --- | --- | --- |
-| Web client | React, Vite, TypeScript | 18, 6, 5.7 | Role-based browser application |
+| Web client | React, Vite, JavaScript, JSX | 18, 6, ES2022 | Role-based browser application |
 | UI and charts | Tailwind CSS, Lucide, Recharts | 3.4, 0.468, 2.15 | Layout, icons, dashboards |
-| API runtime | Node.js, Express, TypeScript | 22, 4.21, 5.7 | REST API and workflow entry points |
+| API runtime | Node.js, Express, JavaScript | 22, 4.21, ES2022 | REST API and workflow entry points |
 | Authentication | JSON Web Token, bcryptjs | 9.0, 2.4 | Bearer authentication and password hashing |
 | Data access | MongoDB, Mongoose | 7 in Compose, 8.9 | Persistent workflow and configuration data |
 | SLA and jobs | Luxon, node-cron | 3.5, 4.6 | IST working-day math and deadline polling |

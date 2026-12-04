@@ -1,8 +1,10 @@
 # Rodic Contractor Grievance Portal
 
-> A full-stack grievance redressal portal for road-project contractors, officers, and administrators.
+> A full-stack MERN grievance redressal portal for road-project contractors, officers, and administrators. Built with JavaScript and JSX.
 
 [![Open the GitHub repository](https://img.shields.io/badge/GitHub-source-blue?logo=github)](https://github.com/Vikaumar/Rodic-Grievance-Portal)
+[![MERN](https://img.shields.io/badge/Stack-MERN-3f9c5a)](https://www.mongodb.com/mern-stack)
+[![JavaScript](https://img.shields.io/badge/Language-JavaScript-f7df1e?logo=javascript&logoColor=222)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
 [![React](https://img.shields.io/badge/React-18-149eca?logo=react)](https://react.dev/)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-7-47A248?logo=mongodb&logoColor=white)](https://www.mongodb.com/)
@@ -109,7 +111,7 @@ The browser talks to a role-aware Express API. The API and persistent scheduler 
 flowchart TD
     subgraph BrowserLayer["Browser"]
         Browser["Desktop or mobile browser"]
-        Portal["React and TypeScript portal"]
+        Portal["React and JavaScript portal"]
     end
     subgraph ApiLayer["API and background work"]
         Api["Express REST API"]
@@ -136,9 +138,9 @@ flowchart TD
 
 | Layer | Technology | Version | Purpose |
 | --- | --- | --- | --- |
-| Web | React, Vite, TypeScript | 18, 6, 5.7 | Responsive role-based portal |
+| Web | React, Vite, JavaScript, JSX | 18, 6, ES2022 | Responsive role-based portal |
 | UI | Tailwind CSS, Lucide, Recharts | 3.4, 0.468, 2.15 | Styling, icons, and dashboard charts |
-| API | Node.js, Express, TypeScript | 22, 4.21, 5.7 | REST endpoints and business workflow |
+| API | Node.js, Express, JavaScript | 22, 4.21, ES2022 | REST endpoints and business workflow |
 | Authentication | JSON Web Token, bcryptjs | 9.0, 2.4 | Bearer sessions and password hashing |
 | Persistence | MongoDB, Mongoose | 7, 8.9 | Grievances, routing, users, audit, and outbox |
 | SLA calendar | Luxon | 3.5 | Working-day calculations in `Asia/Kolkata` |
@@ -314,18 +316,18 @@ The Jest suite covers:
 - Contractor/company authorization and private-note/routing privacy boundaries
 - Conditional escalation claims when scheduler runs compete
 
-The frontend is production-built with TypeScript and Vite. Browser end-to-end coverage is not currently included.
+The frontend is production-built with Vite. The application source is plain JavaScript and JSX; no TypeScript compiler or type definitions are required. Browser end-to-end coverage is not currently included.
 
 ## Project layout
 
 | Path | Contents |
 | --- | --- |
-| `apps/web/src/` | React portal screens, client-side API calls, and styles |
-| `apps/api/src/app.ts` | Express routes for authentication, grievances, dashboards, notifications, and admin controls |
-| `apps/api/src/calendar.ts` | IST working-day and SLA deadline calculations |
-| `apps/api/src/scheduler.ts` | Persistent escalation, final breach, and auto-close processing |
-| `apps/api/src/models.ts` | MongoDB/Mongoose domain schemas |
-| `apps/api/src/*.test.ts` | Calendar, privacy, and scheduler tests |
+| `apps/web/src/` | React JSX portal screens, client-side API calls, and styles |
+| `apps/api/src/app.js` | Express routes for authentication, grievances, dashboards, notifications, and admin controls |
+| `apps/api/src/calendar.js` | IST working-day and SLA deadline calculations |
+| `apps/api/src/scheduler.js` | Persistent escalation, final breach, and auto-close processing |
+| `apps/api/src/models.js` | MongoDB/Mongoose domain schemas |
+| `apps/api/src/*.test.js` | Calendar, privacy, and scheduler tests |
 | `docker-compose.yml` | Local MongoDB, API, web app, and persistent volumes |
 | `.github/modernize/assessment/engines/facts/architecture-diagram.md` | Detailed architecture and component relationship diagrams |
 
