@@ -1,101 +1,373 @@
 # Rodic Contractor Grievance Portal
 
-A full-stack grievance redressal demo for the Assignment 2 case study. The portal gives contractors a private company-scoped register and gives project officers and admins a routed workflow with working-day SLAs, pause/resume support, escalation, audit history, and notifications.
+> A full-stack grievance redressal portal for road-project contractors, officers, and administrators.
 
-## Run locally
+[![Open the GitHub repository](https://img.shields.io/badge/GitHub-source-blue?logo=github)](https://github.com/Vikaumar/Rodic-Grievance-Portal)
+[![React](https://img.shields.io/badge/React-18-149eca?logo=react)](https://react.dev/)
+[![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![MongoDB](https://img.shields.io/badge/MongoDB-7-47A248?logo=mongodb&logoColor=white)](https://www.mongodb.com/)
 
-Requirements: Docker Desktop with Docker Compose.
+The portal turns contractor letters and emails into a routed, auditable workflow with working-day SLAs, private officer notes, notifications, and escalation. It is built for **Assignment 2** of the Rodic Full Stack Developer case study.
+
+## Jump to
+
+- [Quick start](#quick-start)
+- [Demo accounts](#demo-accounts)
+- [Guided demo](#guided-demo)
+- [Architecture](#architecture-at-a-glance)
+- [Data model](#data-model)
+- [Project layout](#project-layout)
+- [Grievance workflows](#grievance-workflows)
+- [Roles and permissions](#roles-and-permissions)
+- [SLA rules](#sla-calendar-and-escalation)
+- [API map](#api-map)
+- [Configuration](#configuration)
+- [Tests and quality checks](#tests-and-quality-checks)
+- [Troubleshooting](#troubleshooting)
+- [Known boundaries](#known-boundaries)
+
+## Quick start
+
+### Option A: Docker Compose
+
+Requirements: Docker Desktop with Compose enabled.
 
 ```powershell
 docker compose up --build
 ```
 
-Open the frontend at [http://localhost:5173](http://localhost:5173). The API health check is at [http://localhost:3000/api/health](http://localhost:3000/api/health). MongoDB, sample records, users, routing, and the demo holiday are initialized automatically. Stop with `Ctrl+C`; data persists in Docker volumes.
+Open the **[web portal](http://localhost:5173)**. The API health check is at **[localhost:3000/api/health](http://localhost:3000/api/health)**. Compose starts MongoDB, the API, and the web app, then seeds demo users, routing, a holiday, and sample grievances. MongoDB data and uploaded files persist in Docker volumes.
 
-To run the application directly instead, install Node.js 22+, start MongoDB, copy `.env.example` to `.env`, then run:
+Stop the services with `Ctrl+C`.
+
+### Option B: Run services locally
+
+Requirements: Node.js 22+ and a reachable MongoDB instance.
 
 ```powershell
+Copy-Item .env.example .env
 npm install
+```
+
+Set `MONGODB_URI` in `.env`, then run each service in a separate terminal:
+
+```powershell
 npm run dev:api
+```
+
+```powershell
 npm run dev:web
 ```
 
-The direct commands run in separate terminals. For a test seed against a running MongoDB, use `npm run seed`.
+The portal is available at [http://localhost:5173](http://localhost:5173). To load or refresh demo fixtures against the configured database:
 
-The API starts listening even if MongoDB is temporarily unreachable, then retries the database connection with a delay that grows to 30 seconds. Check `http://localhost:3000/api/health`: a `503` with `"database":"unavailable"` means the API is up but cannot currently reach MongoDB. For Atlas, verify the cluster is active, your current public IP is allowed in **Network Access**, and the URI uses a MongoDB database user's credentials. IP allowlist changes or network/firewall restrictions can make Atlas connectivity intermittent; allow outbound access to Atlas on port `27017`.
+```powershell
+npm run seed
+```
+
+> Keep `.env` local. It is ignored by Git; `.env.example` contains placeholders and is safe to share.
 
 ## Demo accounts
 
-All demo accounts use `RoadDemo2026!`:
+All seeded demo accounts use the local-only password **`RoadDemo2026!`**.
+The seed also creates configured routes, the demo holiday, and ten repeatable grievance scenarios across workflow states.
 
-| Role | Email |
+| Role | Email | What to explore |
+| --- | --- | --- |
+| Contractor - Company Alpha | `contractor@rodic.demo` | Raise and track grievances for the assigned company |
+| Contractor - Company Beta | `other-contractor@rodic.demo` | Verify company isolation |
+| Level 1 package engineer | `l1@rodic.demo` | Acknowledge, review, request information, add private notes, resolve |
+| Level 2 project director | `l2@rodic.demo` | Work on cases escalated to Level 2 |
+| Level 3 chief engineer | `l3@rodic.demo` | Work on Level 3 cases and inspect final SLA breaches |
+| Administrator | `admin@rodic.demo` | Manage users, packages, routing, holidays, and the development test clock |
+
+These are demo credentials, not production credentials. Replace them and set a strong `JWT_SECRET` before any non-demo deployment.
+
+## Guided demo
+
+1. Sign in as `contractor@rodic.demo` and open **Raise a grievance**.
+2. Select an assigned package and a category. Add a subject, description, optional amount/reference, and up to five attachments.
+3. If a similar grievance appears, choose **Link and submit** to connect it instead of creating a duplicate.
+4. Sign in as `l1@rodic.demo`. Acknowledge the case, start review, request information, or add an officer-only note.
+5. Return to the contractor account and reply to the request. The paused SLA resumes with its deadline extended by the paused working days.
+6. Resolve the case with a written response. The contractor can accept it or dispute it within the 10-working-day window.
+7. Open **Overview** and **Notifications** to inspect the dashboard, audit trail, and status/escalation messages.
+8. Use the admin test clock to advance a due case and observe the next escalation. The scheduler also runs a catch-up pass when the API starts.
+
+### Panel calendar scenario
+
+The demo holiday list includes **Monday, December 7, 2026**. Set the test clock to **Friday, December 4, 2026 at 17:00 IST**, submit a grievance, and inspect its Level 1 acknowledgement deadline: **Tuesday, December 8 at 17:00 IST**. Place the grievance in **Awaiting contractor**, advance the clock over two working days, reply as the contractor, and check that the deadline moves forward by exactly two working days.
+
+To exercise escalation, advance beyond the current deadline and allow the minute poll to run, or restart the API for an immediate catch-up pass. Repeating the check must not duplicate an escalation.
+
+## Architecture at a glance
+
+The browser talks to a role-aware Express API. The API and persistent scheduler share MongoDB-backed workflow state; attachments are stored in a Docker volume rather than an external object store.
+
+<!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
+```mermaid
+flowchart TD
+    subgraph BrowserLayer["Browser"]
+        Browser["Desktop or mobile browser"]
+        Portal["React and TypeScript portal"]
+    end
+    subgraph ApiLayer["API and background work"]
+        Api["Express REST API"]
+        Access["JWT role and company checks"]
+        Workflow["Grievance workflow and dashboard"]
+        Scheduler["Persistent SLA scheduler"]
+    end
+    subgraph DataLayer["Data and file storage"]
+        Mongo[("MongoDB")]
+        Uploads[("Docker uploads volume")]
+    end
+
+    Browser -->|"opens the portal"| Portal
+    Portal -->|"JSON requests and file uploads"| Api
+    Api -->|"validates identity and scope"| Access
+    Access -->|"authorized actions"| Workflow
+    Workflow -->|"reads and writes records"| Mongo
+    Workflow -->|"stores and serves attachments"| Uploads
+    Scheduler -->|"claims due deadlines atomically"| Mongo
+    Scheduler -->|"records escalation and closure"| Mongo
+```
+
+### Technology stack
+
+| Layer | Technology | Version | Purpose |
+| --- | --- | --- | --- |
+| Web | React, Vite, TypeScript | 18, 6, 5.7 | Responsive role-based portal |
+| UI | Tailwind CSS, Lucide, Recharts | 3.4, 0.468, 2.15 | Styling, icons, and dashboard charts |
+| API | Node.js, Express, TypeScript | 22, 4.21, 5.7 | REST endpoints and business workflow |
+| Authentication | JSON Web Token, bcryptjs | 9.0, 2.4 | Bearer sessions and password hashing |
+| Persistence | MongoDB, Mongoose | 7, 8.9 | Grievances, routing, users, audit, and outbox |
+| SLA calendar | Luxon | 3.5 | Working-day calculations in `Asia/Kolkata` |
+| Background work | node-cron | 4.6 | Minute polling and startup catch-up |
+| Attachments | Multer | 2.0 | Validated uploads to local or Docker storage |
+| Tests | Jest | 29.7 | Calendar, privacy, and scheduler coverage |
+| Local environment | Docker Compose | Compose | One-command MongoDB, API, and web startup |
+
+### Data and architectural decisions
+
+- MongoDB stores users, packages, package/category routing, grievances, holidays, audit events, notifications, and the development test clock.
+- Grievances retain a **routing snapshot** at submission. Updating a route affects new cases, not cases already in progress.
+- Deadline polling uses conditional database updates, so concurrent API instances cannot claim the same escalation transition twice. Deadlines are persisted, allowing the scheduler to catch up after a restart.
+- Internal notes and their attachments are separate from contractor-visible messages and files. Contractor responses redact private notes and routing identifiers.
+- Email is represented as an outbox channel; this demo does not connect to an email provider. In-app messages appear in **Notifications**.
+- See the [detailed architecture and component map](.github/modernize/assessment/engines/facts/architecture-diagram.md).
+
+### Data model
+
+| Record | What it stores |
 | --- | --- |
-| Contractor (Company Alpha) | `contractor@rodic.demo` |
-| Contractor (Company Beta; privacy test account) | `other-contractor@rodic.demo` |
-| Level 1 package engineer | `l1@rodic.demo` |
-| Level 2 project director | `l2@rodic.demo` |
-| Level 3 chief engineer | `l3@rodic.demo` |
-| Admin | `admin@rodic.demo` |
+| User | Login identity, role, contractor company, and package assignments |
+| Project package | Project package identifier, display name, and contractor company |
+| Routing | Level 1, Level 2, and Level 3 officers for a package/category pair |
+| Grievance | Case details, state, assignment snapshot, attachments, messages, and SLA dates |
+| Holiday | A named non-working date used by the business calendar |
+| Audit event | Actor, action, field, old/new values, and event time |
+| Notification | Recipient, channel, message, and read state |
+| Setting | Persistent development controls such as the simulated clock |
 
-Change demo credentials and `JWT_SECRET` before deploying anywhere beyond a local demo. The included Docker Compose credentials are for local evaluation only.
+### Security boundaries
 
-## Architecture
+- Passwords are stored as bcrypt hashes. Login returns an eight-hour JWT, and the login route is rate-limited.
+- Contractors are restricted to their company and assigned packages; officers are restricted to grievances assigned to them; admins can manage project-wide settings.
+- Internal notes and private attachments require an officer/admin role and are filtered from contractor APIs and history.
+- Uploads are limited to five files per request and 10 MB per file; accepted types are PDF, JPEG, PNG, and WebP.
 
-- **Frontend:** React, Vite, TypeScript, Tailwind CSS, Recharts, and Lucide icons.
-- **API:** Node.js 22, Express, TypeScript, JWT authentication, and Mongoose.
-- **Database:** MongoDB. Grievances snapshot the route selected at submission so later routing edits do not reassign existing cases.
-- **SLA calendar:** Luxon in `Asia/Kolkata`. Sundays, 2nd/4th Saturdays, and database holidays are non-working days.
-- **Automation:** `node-cron` polls persistent deadlines each minute and runs a catch-up pass at API startup. A conditional `findOneAndUpdate` checks the grievance's current level, status, and due date before moving it; competing workers can only advance the same deadline once.
-- **Uploads:** Multer saves PDF/JPEG/PNG/WebP attachments to a Docker volume. The API checks grievance access before serving a file.
-- **Tests:** Jest unit tests for calendar edge cases and authorization/privacy rules; scheduler checks cover atomic claim conditions.
+## Grievance workflows
 
-### One-command startup
+### Status lifecycle
 
-Docker Compose starts MongoDB, the API, and Vite. The API waits for MongoDB's health check, upserts demo accounts/packages/routing/holiday data, and adds a stable set of sample grievances spanning both contractors, all three officer levels, and submitted, in-review, awaiting-contractor, resolved, closed, and breached states. Sample records are inserted only once and are not overwritten on restart. The scheduler uses stored dates rather than in-memory timers, so it can catch up after a restart. Multiple API instances may poll; the database compare-and-set conditions make each escalation transition idempotent.
+<!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
+```mermaid
+flowchart LR
+    Submitted["Submitted"] --> Acknowledged["Acknowledged"]
+    Acknowledged --> Review["Under review"]
+    Review --> Awaiting["Awaiting contractor"]
+    Awaiting --> Review
+    Review --> Resolved["Resolved"]
+    Acknowledged --> Resolved
+    Resolved --> Closed["Closed"]
+    Resolved --> Reopened["Reopened"]
+    Reopened --> Review
+```
 
-## Core behavior
+### SLA escalation
 
-- Contractors can create grievances only for their assigned packages and can view only their own company's grievance data.
-- Officers can see cases currently assigned to them; admins can administer the full register.
-- Officer-only notes and their attachments are stored separately from contractor-visible messages and attachments. Contractor grievance and history responses redact internal notes and routing metadata; no contractor endpoint returns an internal-note body.
-- SLA starts with Level 1 acknowledgement due in 2 working days and Level 1 resolution due in 7 working days. Each escalated level receives 5 working days.
-- A grievance in `Awaiting contractor` is excluded from overdue processing. On contractor response, its current deadline and related SLA deadline are shifted by the working days paused.
-- A resolved case can be accepted or disputed within 10 working days. Without a contractor response, a persisted deadline is auto-closed by the scheduler.
-- Each status change and escalation generates in-app and email-channel outbox entries; the UI presents the in-app notifications.
-- The officer dashboard displays active cases by level and category, working-day ageing, breach rate by currently assigned officer, and average working-day resolution time.
-- Workflow audit history records changes to status, ownership, deadlines, pause state, and escalation fields with old/new values. Public replies, attachments, and private-note actions are also recorded with appropriate visibility; contractor history excludes private notes and routing identifiers.
-- Similar-subject cases by the same company, package, and category within 30 days are detected using token Jaccard similarity, then the contractor can link the new record to an earlier grievance.
-- Admins can manage users, packages, category/package routing, holidays, and the development test clock.
+<!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
+```mermaid
+flowchart LR
+    Submit["Contractor submits"] -->|"package and category route"| LevelOne["Level 1"]
+    LevelOne -->|"deadline expires"| LevelTwo["Level 2"]
+    LevelTwo -->|"deadline expires"| LevelThree["Level 3"]
+    LevelThree -->|"final deadline expires"| Breached["Breached"]
+    LevelOne -->|"written resolution"| ResolvedState["Resolved"]
+    LevelTwo -->|"written resolution"| ResolvedState
+    LevelThree -->|"written resolution"| ResolvedState
+    ResolvedState -->|"contractor accepts"| ClosedState["Closed"]
+    ResolvedState -->|"contractor disputes"| ReopenedState["Reopened"]
+    ReopenedState -->|"returns to assigned officer"| AssignedReview["Assigned level review"]
+    AssignedReview -->|"continues work"| ResolvedState
+    Admin["Administrator"] -->|"maintains routes and holidays"| Routing["Routing and calendar"]
+    Routing -->|"used for new cases"| LevelOne
+```
 
-## Test clock and panel scenario
+### Roles and permissions
 
-The development-only test clock is persisted in MongoDB and is used by deadline calculations and background processing. Admins can set it in **Settings → Test clock**. It is not available when `NODE_ENV=production`.
+| Role | Main capabilities |
+| --- | --- |
+| Contractor | Create grievances for assigned packages, view only their company's cases, attach files, reply to information requests, accept or dispute resolutions |
+| Level 1 officer | Acknowledge, review, request contractor information, add internal notes and attachments, resolve with a written reply |
+| Level 2 officer | Receive escalations routed to Level 2, review, request information, add private notes, resolve |
+| Level 3 officer | Receive escalations routed to Level 3, review, add private notes, resolve, monitor final SLA breaches |
+| Admin | Manage users, packages, package/category routing, holidays, and the development-only test clock; view project-wide dashboard data |
 
-The seeded holiday is Monday, December 7, 2026. A quick calendar check is to submit at Friday, December 4, 2026, 17:00 IST and inspect the Level 1 acknowledgement deadline. You can then place a case in **Awaiting contractor**, advance the test clock over two working days, reply as the contractor, and verify that the deadline shifts forward by two working days. Advance past each due time and allow the minute poll or restart the API to verify catch-up and single escalation per level.
+## SLA calendar and escalation
 
-## Assumptions and boundaries
+| Stage | Target | What happens when its deadline expires |
+| --- | --- | --- |
+| Level 1 acknowledgement | 2 working days | Escalates to the next configured level if still due |
+| Level 1 resolution | 7 working days | Escalates to Level 2 |
+| Level 2 resolution | 5 working days | Escalates to Level 3 |
+| Level 3 resolution | 5 working days | Marks the grievance as breached |
+| Contractor dispute window | 10 working days after resolution | Contractor can accept, or dispute before expiry |
+| Auto-close | 10 working days after resolution | Closes automatically if the contractor does not respond |
 
-- At or before 18:00, the SLA retains the submission's time of day while adding working dates. Submissions strictly after 18:00 start at 09:00 on the next working day, with the deadline at the end of the final counted working day (18:00).
-- First and third Saturdays are working days; second and fourth Saturdays are not. A fifth Saturday is treated as working.
-- Paused-day counting excludes the day the information request was made and includes each working date through the contractor's reply date.
-- The Rodic-assigned variant has not been provided. Variant-specific behavior remains unimplemented until assigned; no variant is silently assumed.
-- Email is represented in the outbox; this demo does not connect to a real email provider.
-- Attachments are limited to 10 MB per file and the API accepts PDF, JPEG, PNG, and WebP.
-- Stretch features (PDF acknowledgement letter, satisfaction rating, Excel export) are intentionally deferred until the required workflow and tests are complete.
+**Working-day rules:** times use IST; Sundays, the 2nd and 4th Saturdays, and configured holidays are skipped. First, third, and fifth Saturdays count as working days. A submission strictly after 18:00 starts at 09:00 on the next working day; 18:00 exactly is not after the cutoff.
 
-## API outline
+When the status is **Awaiting contractor**, the SLA clock pauses. A contractor reply resumes the workflow and moves the current deadline forward by the paused working days. The case detail shows the original and current deadline.
 
-- `POST /api/auth/login` — authenticate and return an eight-hour bearer token.
-- `/api/grievances` — list/create company-scoped grievances; details and actions are under `/api/grievances/:id`.
-- `POST /api/grievances/:id/actions` — acknowledge, start review, request information, reply, resolve, accept, or dispute.
-- `/api/grievances/:id/internal-notes` — officer-only notes and private attachments.
-- `/api/notifications` — recipient-scoped in-app outbox view.
-- `/api/dashboard` — officer/admin metrics.
-- `/api/admin/holidays`, `/api/admin/routing`, `/api/admin/users`, `/api/admin/packages`, `/api/admin/test-clock` — administrator controls.
+The development test clock is persisted in MongoDB and is available under **Settings → Test clock** when `ENABLE_TEST_CLOCK=true` and `NODE_ENV` is not `production`.
 
-## Validation
+## Dashboard and audit trail
+
+Officer and administrator dashboards provide:
+
+- Open grievances by resolution level and category
+- Ageing buckets: 0-7, 8-15, 16-30, and over 30 working days
+- Breach rate by currently assigned officer
+- Average resolution time in working days
+- Submission and resolution activity over the last four months
+
+The grievance history records the actor, action, field, old value, new value, and time for submission, workflow changes, deadline shifts, escalation, closure, replies, attachments, and internal-note actions. Contractor-facing history omits internal-note events and routing identifiers.
+
+## API map
+
+All endpoints except health and login require a bearer token unless marked otherwise. Access is additionally scoped by role, assigned officer, or contractor company.
+
+| Endpoint | Access | Purpose |
+| --- | --- | --- |
+| `GET /api/health` | Public | API and MongoDB connectivity status |
+| `POST /api/auth/login` | Public | Authenticate and return an 8-hour JWT |
+| `GET /api/auth/me` | Signed in | Return the current user |
+| `GET /api/grievances` | Signed in | List company-scoped or assigned grievances |
+| `POST /api/grievances` | Contractor | Create and route a grievance |
+| `GET /api/grievances/duplicates` | Contractor | Find possible matching cases |
+| `GET /api/grievances/:id` | Signed in | Read an accessible grievance and its visible history |
+| `POST /api/grievances/:id/actions` | Signed in | Acknowledge, review, pause, reply, resolve, close, or dispute |
+| `/api/grievances/:id/attachments` | Signed in | Add or download accessible public attachments |
+| `/api/grievances/:id/internal-notes` | Officer or admin | Add private notes and private attachments |
+| `GET /api/grievances/:id/history` | Signed in | Read privacy-filtered audit history |
+| `/api/notifications` | Signed in | Read and mark recipient-scoped notifications |
+| `GET /api/dashboard` | Officer or admin | Load operational metrics |
+| `/api/admin/holidays`, `/api/admin/routing`, `/api/admin/users`, `/api/admin/packages` | Admin | Manage project configuration |
+| `/api/admin/test-clock` | Admin in development | Read, set, or clear the simulated server time |
+
+## Configuration
+
+Copy `.env.example` to `.env` for local development. Do not commit the real `.env` file.
+
+| Variable | Example | Notes |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | Test clock is unavailable in production |
+| `PORT` | `3000` | API listening port |
+| `MONGODB_URI` | `mongodb://localhost:27017/grievances` | Local MongoDB or an Atlas connection string |
+| `JWT_SECRET` | `replace-this-with-a-long-random-secret` | Use a long, unique secret outside the local demo |
+| `UPLOAD_DIR` | `./uploads` | Attachment storage directory |
+| `FRONTEND_ORIGIN` | `http://localhost:5173` | Allowed web origin |
+| `ENABLE_TEST_CLOCK` | `true` | Enables the development-only test clock |
+| `VITE_API_URL` | `http://localhost:3000` | Optional web app API origin; set in `apps/web/.env` or the Vite process environment |
+
+### MongoDB Atlas checklist
+
+1. Confirm the Atlas cluster is running and the database user credentials are valid.
+2. Allow the current public IP under **Network Access**.
+3. Check that the network/firewall permits outbound MongoDB traffic.
+4. URL-encode special characters in the database user's password within the URI.
+5. Keep the URI only in `.env` or your hosting provider's secret settings; never paste it into source control or public issue reports.
+
+The API remains available for health checks while MongoDB is temporarily unreachable, retries the connection with capped backoff, and returns `503` for database-backed requests until connectivity returns.
+
+## Tests and quality checks
 
 ```powershell
 npm test
 npm run build
+npm audit
 ```
+
+The Jest suite covers:
+
+- Working-day calculations for holidays, Saturdays, after-cutoff submissions, and paused clocks
+- Contractor/company authorization and private-note/routing privacy boundaries
+- Conditional escalation claims when scheduler runs compete
+
+The frontend is production-built with TypeScript and Vite. Browser end-to-end coverage is not currently included.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `apps/web/src/` | React portal screens, client-side API calls, and styles |
+| `apps/api/src/app.ts` | Express routes for authentication, grievances, dashboards, notifications, and admin controls |
+| `apps/api/src/calendar.ts` | IST working-day and SLA deadline calculations |
+| `apps/api/src/scheduler.ts` | Persistent escalation, final breach, and auto-close processing |
+| `apps/api/src/models.ts` | MongoDB/Mongoose domain schemas |
+| `apps/api/src/*.test.ts` | Calendar, privacy, and scheduler tests |
+| `docker-compose.yml` | Local MongoDB, API, web app, and persistent volumes |
+| `.github/modernize/assessment/engines/facts/architecture-diagram.md` | Detailed architecture and component relationship diagrams |
+
+## Troubleshooting
+
+<details>
+<summary><strong>Login says “Failed to fetch” or cannot reach the API</strong></summary>
+
+Check that MongoDB and the API are running. Open [the API health check](http://localhost:3000/api/health); the web app uses `http://localhost:3000` by default. If using a custom API host, set `VITE_API_URL` for the web app and restart Vite.
+
+</details>
+
+<details>
+<summary><strong>The API reports MongoDB as unavailable</strong></summary>
+
+For local MongoDB, confirm the database service is running and `MONGODB_URI` points to the correct host and port. For Atlas, check cluster status, IP access rules, credentials, and firewall access using the checklist above. A temporary Atlas/network issue is reported as `503`; the API retries connection attempts automatically.
+
+</details>
+
+<details>
+<summary><strong>A case appears in the wrong officer dashboard</strong></summary>
+
+Routing is chosen by package and category when the grievance is submitted. The selected officer sequence is snapshotted on the case, so editing the routing table only changes future grievances. Acknowledging a Level 1 case does not escalate it; it stays with Level 1 until the relevant SLA deadline expires.
+
+</details>
+
+<details>
+<summary><strong>The test clock or seeded holiday is missing</strong></summary>
+
+The test clock requires `ENABLE_TEST_CLOCK=true` and a non-production `NODE_ENV`. Demo users, routing, sample cases, and the December 7, 2026 holiday are initialized by the seed process after a database connection succeeds. Run `npm run seed` to reapply demo fixtures.
+
+</details>
+
+## Known boundaries
+
+- Rodic's assigned variant (A, B, C, or D in the case-study PDF) was not included in the materials available for this implementation. Variant-specific behavior is therefore not assumed.
+- Email is stored as an outbox channel, but no live email provider is configured.
+- Optional stretch work is not included: PDF acknowledgement letters, contractor satisfaction ratings, and Excel register export.
+- Attachments are limited to five per request and 10 MB per file; accepted types are PDF, JPEG, PNG, and WebP.
+- Docker Compose uses local demo credentials and a development JWT secret. Do not deploy those values.
+
+## Detailed documentation
+
+- [Application architecture and component relationships](.github/modernize/assessment/engines/facts/architecture-diagram.md)
+- [Source repository](https://github.com/Vikaumar/Rodic-Grievance-Portal)
