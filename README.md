@@ -156,7 +156,7 @@ flowchart TD
 - Deadline polling uses conditional database updates, so concurrent API instances cannot claim the same escalation transition twice. Deadlines are persisted, allowing the scheduler to catch up after a restart.
 - Internal notes and their attachments are separate from contractor-visible messages and files. Contractor responses redact private notes and routing identifiers.
 - Email is represented as an outbox channel; this demo does not connect to an email provider. In-app messages appear in **Notifications**.
-- See the [detailed architecture and component map](.github/modernize/assessment/engines/facts/architecture-diagram.md).
+- See the [detailed architecture and component map](docs/architecture.md).
 
 ### Data model
 
@@ -329,7 +329,7 @@ The frontend is production-built with Vite. The application source is plain Java
 | `apps/api/src/models.js` | MongoDB/Mongoose domain schemas |
 | `apps/api/src/*.test.js` | Calendar, privacy, and scheduler tests |
 | `docker-compose.yml` | Local MongoDB, API, web app, and persistent volumes |
-| `.github/modernize/assessment/engines/facts/architecture-diagram.md` | Detailed architecture and component relationship diagrams |
+| `docs/architecture.md` | Detailed architecture and component relationship diagrams |
 
 ## Troubleshooting
 
@@ -371,5 +371,5 @@ The test clock requires `ENABLE_TEST_CLOCK=true` and a non-production `NODE_ENV`
 
 ## Detailed documentation
 
-- [Application architecture and component relationships](.github/modernize/assessment/engines/facts/architecture-diagram.md)
+- [Application architecture and component relationships](docs/architecture.md)
 - [Source repository](https://github.com/Vikaumar/Rodic-Grievance-Portal)
