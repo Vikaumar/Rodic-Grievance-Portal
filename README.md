@@ -38,7 +38,7 @@ Requirements: Docker Desktop with Compose enabled.
 docker compose up --build
 ```
 
-Open the **[web portal](http://localhost:5173)**. The API health check is at **[localhost:3000/api/health](http://localhost:3000/api/health)**. Compose starts MongoDB, the API, and the web app, then seeds demo users, routing, a holiday, and sample grievances. MongoDB data and uploaded files persist in Docker volumes.
+Open the **[web portal](http://localhost:5173)**. The API gateway health check is at **[localhost:3000/api/health](http://localhost:3000/api/health)**. Compose starts MongoDB, the gateway, identity, grievance, notification, and SLA services, and the web app. The identity service seeds demo users, routing, a holiday, and sample grievances. MongoDB data and uploaded files persist in Docker volumes.
 
 Stop the services with `Ctrl+C`.
 
@@ -51,17 +51,33 @@ Copy-Item .env.example .env
 npm install
 ```
 
-Set `MONGODB_URI` in `.env`, then run each service in a separate terminal:
+Set `MONGODB_URI` in `.env`, then run MongoDB and each service in a separate PowerShell terminal. The gateway expects the four API services on ports 3001-3004:
 
 ```powershell
-npm run dev:api
+$env:PORT = "3001"; npm run dev:auth
+```
+
+```powershell
+$env:PORT = "3002"; npm run dev:grievance
+```
+
+```powershell
+$env:PORT = "3003"; npm run dev:notifications
+```
+
+```powershell
+$env:PORT = "3004"; npm run dev:sla
+```
+
+```powershell
+npm run dev:gateway
 ```
 
 ```powershell
 npm run dev:web
 ```
 
-The portal is available at [http://localhost:5173](http://localhost:5173). To load or refresh demo fixtures against the configured database:
+The portal is available at [http://localhost:5173](http://localhost:5173). The gateway health endpoint reports whether all four services are ready. To load or refresh demo fixtures against the configured database:
 
 ```powershell
 npm run seed
@@ -94,17 +110,17 @@ These are demo credentials, not production credentials. Replace them and set a s
 5. Return to the contractor account and reply to the request. The paused SLA resumes with its deadline extended by the paused working days.
 6. Resolve the case with a written response. The contractor can accept it or dispute it within the 10-working-day window.
 7. Open **Overview** and **Notifications** to inspect the dashboard, audit trail, and status/escalation messages.
-8. Use the admin test clock to advance a due case and observe the next escalation. The scheduler also runs a catch-up pass when the API starts.
+8. Use the admin test clock to advance a due case and observe the next escalation. The SLA worker also runs a catch-up pass when it starts.
 
 ### Panel calendar scenario
 
 The demo holiday list includes **Monday, December 7, 2026**. Set the test clock to **Friday, December 4, 2026 at 17:00 IST**, submit a grievance, and inspect its Level 1 acknowledgement deadline: **Tuesday, December 8 at 17:00 IST**. Place the grievance in **Awaiting contractor**, advance the clock over two working days, reply as the contractor, and check that the deadline moves forward by exactly two working days.
 
-To exercise escalation, advance beyond the current deadline and allow the minute poll to run, or restart the API for an immediate catch-up pass. Repeating the check must not duplicate an escalation.
+To exercise escalation, advance beyond the current deadline and allow the minute poll to run, or restart the SLA worker for an immediate catch-up pass. Repeating the check must not duplicate an escalation.
 
 ## Architecture at a glance
 
-The browser talks to a role-aware Express API. The API and persistent scheduler share MongoDB-backed workflow state; attachments are stored in a Docker volume rather than an external object store.
+The browser sends its existing API requests through an Express gateway. The gateway routes identity, grievance, and notification requests to separate API processes; an independent SLA worker handles deadline escalation and auto-close. These services initially share the existing MongoDB database to preserve behavior during the split. Attachments are stored in a Docker volume rather than an external object store.
 
 <!-- mermaid-checked: no \n, no em-dash/en-dash, no {} in labels, subgraphs are id["label"], arrows are -->|"label"|, all subgraphs closed by end, ids unique -->
 ```mermaid
@@ -113,11 +129,12 @@ flowchart TD
         Browser["Desktop or mobile browser"]
         Portal["React and JavaScript portal"]
     end
-    subgraph ApiLayer["API and background work"]
-        Api["Express REST API"]
-        Access["JWT role and company checks"]
-        Workflow["Grievance workflow and dashboard"]
-        Scheduler["Persistent SLA scheduler"]
+    subgraph ApiLayer["API services"]
+        Gateway["Express API gateway"]
+        Identity["Identity service"]
+        Grievance["Grievance service"]
+        Notifications["Notification service"]
+        Scheduler["SLA worker"]
     end
     subgraph DataLayer["Data and file storage"]
         Mongo[("MongoDB")]
@@ -125,11 +142,14 @@ flowchart TD
     end
 
     Browser -->|"opens the portal"| Portal
-    Portal -->|"JSON requests and file uploads"| Api
-    Api -->|"validates identity and scope"| Access
-    Access -->|"authorized actions"| Workflow
-    Workflow -->|"reads and writes records"| Mongo
-    Workflow -->|"stores and serves attachments"| Uploads
+    Portal -->|"JSON requests and file uploads"| Gateway
+    Gateway -->|"authentication and users"| Identity
+    Gateway -->|"case workflow and administration"| Grievance
+    Gateway -->|"recipient notifications"| Notifications
+    Identity -->|"reads and writes"| Mongo
+    Grievance -->|"reads and writes"| Mongo
+    Grievance -->|"stores and serves attachments"| Uploads
+    Notifications -->|"reads and updates"| Mongo
     Scheduler -->|"claims due deadlines atomically"| Mongo
     Scheduler -->|"records escalation and closure"| Mongo
 ```
@@ -140,17 +160,18 @@ flowchart TD
 | --- | --- | --- | --- |
 | Web | React, Vite, JavaScript, JSX | 18, 6, ES2022 | Responsive role-based portal |
 | UI | Tailwind CSS, Lucide, Recharts | 3.4, 0.468, 2.15 | Styling, icons, and dashboard charts |
-| API | Node.js, Express, JavaScript | 22, 4.21, ES2022 | REST endpoints and business workflow |
+| API | Node.js, Express, JavaScript | 22, 4.21, ES2022 | Gateway and independently running domain services |
 | Authentication | JSON Web Token, bcryptjs | 9.0, 2.4 | Bearer sessions and password hashing |
 | Persistence | MongoDB, Mongoose | 7, 8.9 | Grievances, routing, users, audit, and outbox |
 | SLA calendar | Luxon | 3.5 | Working-day calculations in `Asia/Kolkata` |
-| Background work | node-cron | 4.6 | Minute polling and startup catch-up |
+| Background work | node-cron | 4.6 | Independent SLA worker with minute polling and startup catch-up |
 | Attachments | Multer | 2.0 | Validated uploads to local or Docker storage |
 | Tests | Jest | 29.7 | Calendar, privacy, and scheduler coverage |
-| Local environment | Docker Compose | Compose | One-command MongoDB, API, and web startup |
+| Local environment | Docker Compose | Compose | One-command MongoDB, gateway, four API services, and web startup |
 
 ### Data and architectural decisions
 
+- Identity, grievance, notification, and SLA services currently use one shared MongoDB database. This keeps the first service split compatible with existing data; independent databases and asynchronous event messaging are a future migration.
 - MongoDB stores users, packages, package/category routing, grievances, holidays, audit events, notifications, and the development test clock.
 - Grievances retain a **routing snapshot** at submission. Updating a route affects new cases, not cases already in progress.
 - Deadline polling uses conditional database updates, so concurrent API instances cannot claim the same escalation transition twice. Deadlines are persisted, allowing the scheduler to catch up after a restart.
@@ -261,7 +282,7 @@ All endpoints except health and login require a bearer token unless marked other
 
 | Endpoint | Access | Purpose |
 | --- | --- | --- |
-| `GET /api/health` | Public | API and MongoDB connectivity status |
+| `GET /api/health` | Public | Gateway and downstream service readiness |
 | `POST /api/auth/login` | Public | Authenticate and return an 8-hour JWT |
 | `GET /api/auth/me` | Signed in | Return the current user |
 | `GET /api/grievances` | Signed in | List company-scoped or assigned grievances |
@@ -284,7 +305,8 @@ Copy `.env.example` to `.env` for local development. Do not commit the real `.en
 | Variable | Example | Notes |
 | --- | --- | --- |
 | `NODE_ENV` | `development` | Test clock is unavailable in production |
-| `PORT` | `3000` | API listening port |
+| `PORT` | `3000` | Port for a service process; Compose uses port 3000 inside each container |
+| `SERVICE_ROLE` | `monolith` | Optional API process role: `auth`, `grievance`, `notifications`, or `sla`; Compose sets this per service |
 | `MONGODB_URI` | `mongodb://localhost:27017/grievances` | Local MongoDB or an Atlas connection string |
 | `JWT_SECRET` | `replace-this-with-a-long-random-secret` | Use a long, unique secret outside the local demo |
 | `UPLOAD_DIR` | `./uploads` | Attachment storage directory |
@@ -300,7 +322,7 @@ Copy `.env.example` to `.env` for local development. Do not commit the real `.en
 4. URL-encode special characters in the database user's password within the URI.
 5. Keep the URI only in `.env` or your hosting provider's secret settings; never paste it into source control or public issue reports.
 
-The API remains available for health checks while MongoDB is temporarily unreachable, retries the connection with capped backoff, and returns `503` for database-backed requests until connectivity returns.
+The gateway health check returns `503` while any service is unavailable. Each API service retries its MongoDB connection with capped backoff and reports readiness only after initialization.
 
 ## Tests and quality checks
 
@@ -323,12 +345,14 @@ The frontend is production-built with Vite. The application source is plain Java
 | Path | Contents |
 | --- | --- |
 | `apps/web/src/` | React JSX portal screens, client-side API calls, and styles |
-| `apps/api/src/app.js` | Express routes for authentication, grievances, dashboards, notifications, and admin controls |
+| `apps/gateway/src/server.js` | Public API gateway and health aggregation |
+| `apps/api/src/app.js` | API routes guarded by the selected service role |
+| `apps/api/src/service-roles.js` | Maps API routes to their owning service |
 | `apps/api/src/calendar.js` | IST working-day and SLA deadline calculations |
-| `apps/api/src/scheduler.js` | Persistent escalation, final breach, and auto-close processing |
+| `apps/api/src/scheduler.js` | SLA service escalation, final breach, and auto-close processing |
 | `apps/api/src/models.js` | MongoDB/Mongoose domain schemas |
 | `apps/api/src/*.test.js` | Calendar, privacy, and scheduler tests |
-| `docker-compose.yml` | Local MongoDB, API, web app, and persistent volumes |
+| `docker-compose.yml` | Local MongoDB, gateway, domain services, web app, and persistent volumes |
 | `docs/architecture.md` | Detailed architecture and component relationship diagrams |
 
 ## Troubleshooting

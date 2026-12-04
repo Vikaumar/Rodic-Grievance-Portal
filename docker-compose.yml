@@ -10,25 +10,123 @@ services:
       timeout: 3s
       retries: 20
 
-  api:
+  identity:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
     environment:
       NODE_ENV: development
+      SERVICE_ROLE: auth
       PORT: 3000
       MONGODB_URI: mongodb://mongo:27017/grievances
       JWT_SECRET: local-demo-secret-change-before-deployment
       UPLOAD_DIR: /app/uploads
       FRONTEND_ORIGIN: http://localhost:5173
       ENABLE_TEST_CLOCK: "true"
-    ports:
-      - "3000:3000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+
+  grievance:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      NODE_ENV: development
+      SERVICE_ROLE: grievance
+      PORT: 3000
+      MONGODB_URI: mongodb://mongo:27017/grievances
+      JWT_SECRET: local-demo-secret-change-before-deployment
+      UPLOAD_DIR: /app/uploads
+      FRONTEND_ORIGIN: http://localhost:5173
+      ENABLE_TEST_CLOCK: "true"
     volumes:
       - uploads:/app/uploads
     depends_on:
       mongo:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+
+  notifications:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      NODE_ENV: development
+      SERVICE_ROLE: notifications
+      PORT: 3000
+      MONGODB_URI: mongodb://mongo:27017/grievances
+      JWT_SECRET: local-demo-secret-change-before-deployment
+      UPLOAD_DIR: /app/uploads
+      FRONTEND_ORIGIN: http://localhost:5173
+      ENABLE_TEST_CLOCK: "true"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+
+  sla:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    environment:
+      NODE_ENV: development
+      SERVICE_ROLE: sla
+      PORT: 3000
+      MONGODB_URI: mongodb://mongo:27017/grievances
+      JWT_SECRET: local-demo-secret-change-before-deployment
+      UPLOAD_DIR: /app/uploads
+      FRONTEND_ORIGIN: http://localhost:5173
+      ENABLE_TEST_CLOCK: "true"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/gateway/Dockerfile
+    environment:
+      PORT: 3000
+      FRONTEND_ORIGIN: http://localhost:5173
+      IDENTITY_SERVICE_URL: http://identity:3000
+      GRIEVANCE_SERVICE_URL: http://grievance:3000
+      NOTIFICATIONS_SERVICE_URL: http://notifications:3000
+      SLA_SERVICE_URL: http://sla:3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      identity:
+        condition: service_healthy
+      grievance:
+        condition: service_healthy
+      notifications:
+        condition: service_healthy
+      sla:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
 
   web:
     build:
@@ -39,7 +137,8 @@ services:
     ports:
       - "5173:5173"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
 
 volumes:
   mongo-data:

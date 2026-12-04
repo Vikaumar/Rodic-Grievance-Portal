@@ -4,12 +4,18 @@
   "private": true,
   "workspaces": [
     "apps/api",
-    "apps/web"
+    "apps/web",
+    "apps/gateway"
   ],
   "scripts": {
     "dev:api": "npm run dev -w @grievance/api",
     "dev:web": "npm run dev -w @grievance/web",
-    "build": "npm run build -w @grievance/api && npm run build -w @grievance/web",
+    "dev:gateway": "npm run dev -w @grievance/gateway",
+    "dev:auth": "npm run dev -w @grievance/api -- auth",
+    "dev:grievance": "npm run dev -w @grievance/api -- grievance",
+    "dev:notifications": "npm run dev -w @grievance/api -- notifications",
+    "dev:sla": "npm run dev -w @grievance/api -- sla",
+    "build": "npm run build -w @grievance/api && npm run build -w @grievance/web && npm run build -w @grievance/gateway",
     "test": "npm run test -w @grievance/api",
     "seed": "npm run seed -w @grievance/api"
   }

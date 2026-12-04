@@ -13,11 +13,17 @@ import { addWorkingDays, countPausedWorkingDays, deadlineFromSubmission, working
 import { serverNow } from "./clock.js";
 import { AuditEvent, Grievance, Holiday, Notification, ProjectPackage, Routing, Setting, User, categories } from "./models.js";
 import { canAccessGrievance, isOfficer, isObjectId, serializeUser, toClientGrievance, visibleAuditFilter } from "./security.js";
+import { serviceOwnsPath, serviceRoles } from "./service-roles.js";
 const app = express();
+const serviceRole = process.env.SERVICE_ROLE ?? "monolith";
+if (!serviceRoles.includes(serviceRole)) {
+  throw new Error(`Unsupported SERVICE_ROLE: ${serviceRole}.`);
+}
 const jwtSecret = process.env.JWT_SECRET ?? "local-demo-secret-change-before-deployment";
 const uploadDirectory = path.resolve(process.env.UPLOAD_DIR ?? "./uploads");
 const databaseUnavailableMessage = "Database is temporarily unreachable. The API is retrying its MongoDB connection; please try again shortly.";
 fs.mkdirSync(uploadDirectory, { recursive: true });
+app.locals.ready = false;
 app.use(cors({ origin: process.env.FRONTEND_ORIGIN?.split(",") ?? "*", credentials: false }));
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth/login", rateLimit({ windowMs: 6e4, limit: 20 }));
@@ -136,11 +142,18 @@ const upload = multer({
   }
 });
 app.get("/api/health", (_req, res) => {
-  const connected = mongoose.connection.readyState === 1;
+  const connected = mongoose.connection.readyState === 1 && app.locals.ready === true;
   return res.status(connected ? 200 : 503).json({
     status: connected ? "ok" : "degraded",
-    database: connected ? "connected" : "unavailable"
+    database: mongoose.connection.readyState === 1 ? "connected" : "unavailable",
+    service: serviceRole
   });
+});
+app.use("/api", (req, res, next) => {
+  if (serviceRole !== "monolith" && !serviceOwnsPath(serviceRole, req.originalUrl, req.method)) {
+    return res.status(404).json({ error: "API route not found on this service." });
+  }
+  return next();
 });
 app.use("/api", (_req, res, next) => {
   if (mongoose.connection.readyState !== 1) {
