@@ -57,10 +57,21 @@ Identity, grievance, notification, and SLA processes currently share the existin
 ### Key Architectural Decisions
 
 - Each grievance stores a routing snapshot so routing edits affect new submissions without changing existing assignments.
-- SLA deadlines are persisted and processed by a startup catch-up plus a one-minute scheduler. Conditional MongoDB updates make each competing escalation claim single-winner.
+- SLA deadlines are persisted and processed by a startup catch-up plus a one-minute scheduler. Development test-clock changes trigger an immediate check. Conditional MongoDB updates make each competing escalation claim single-winner.
 - Internal notes and their files are stored separately and excluded from contractor-facing responses and history.
 - The gateway preserves the existing `/api` contract and routes requests to independently started service processes. `SERVICE_ROLE` restricts each process to its owned API routes, and only the gateway is exposed by Docker Compose.
 - Service processes intentionally share MongoDB in this first migration. This avoids changing data ownership semantics; separate databases and broker-based events are not implemented yet.
+
+### User Roles and Grievance Flow
+
+| Role | Access and responsibilities |
+| --- | --- |
+| Contractor | Creates grievances for packages assigned to their company, providing a category, subject, description, optional amount and related reference, and attachments. Can view their company's grievances, reply to information requests, and accept or dispute a written resolution. |
+| Level 1 officer (package engineer) | Works on currently assigned grievances; acknowledges submissions, reviews cases, requests contractor information, adds private internal notes, and resolves cases with a written reply. |
+| Level 2 officer (project director) and Level 3 officer (chief engineer, head office) | Receive cases routed to them when an active SLA expires at the previous level. They can review, request information, add internal notes, and resolve assigned cases. |
+| Admin | Manages users, project packages, package/category officer routing, and holidays. Admins can also apply a reasoned SLA extension to an active case and view project-wide dashboard metrics. The simulated test clock is available only in development. |
+
+Grievance creation validates the contractor's package assignment and stores a routing snapshot for the three officer levels. Level 1 receives the initial acknowledgement deadline; acknowledging starts the resolution period, while a request for contractor information pauses the SLA until the contractor replies. The scheduler advances overdue active cases to the next officer in the snapshot and records the deadline and handoff reason; an overdue Level 3 case is marked breached. Former assignees can see a read-only handoff summary on the dashboard and Grievances page without regaining case-detail access. After an officer resolves a case with a written reply, the contractor can accept and close it or dispute the resolution within the reopen window.
 
 ## Component Relationships
 

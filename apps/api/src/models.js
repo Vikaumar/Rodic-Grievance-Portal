@@ -113,6 +113,8 @@ const auditSchema = new Schema({
   field: { type: String, required: true },
   oldValue: { type: Schema.Types.Mixed },
   newValue: { type: Schema.Types.Mixed },
+  reason: { type: String, trim: true },
+  extensionWorkingDays: { type: Number, min: 1, max: 30 },
   at: { type: Date, required: true, default: Date.now }
 }, { timestamps: false, versionKey: false });
 const notificationSchema = new Schema({

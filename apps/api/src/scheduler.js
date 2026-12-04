@@ -23,6 +23,9 @@ async function processDueGrievances() {
       if (!routingSnapshot) throw new Error(`Grievance ${candidate.grievanceNumber} has no routing snapshot.`);
       const nextOfficer = routingSnapshot[`level${nextLevel}OfficerId`];
       const nextDeadline = deadlineFromSubmission(now, 5, holidays);
+      const reason = oldLevel === 1 && candidate.status === "submitted"
+        ? "Level 1 acknowledgement deadline passed."
+        : `Level ${oldLevel} SLA deadline passed.`;
       const updated = await Grievance.findOneAndUpdate(
         {
           _id: candidate._id,
@@ -59,6 +62,7 @@ async function processDueGrievances() {
           field: String(field),
           oldValue,
           newValue,
+          ...(String(field) === "currentOfficerId" ? { reason } : {}),
           at: now
         })),
         Notification.insertMany(["in_app", "email"].flatMap((channel) => [

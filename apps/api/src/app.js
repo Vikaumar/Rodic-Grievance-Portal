@@ -11,6 +11,8 @@ import { DateTime } from "luxon";
 import mongoose from "mongoose";
 import { addWorkingDays, countPausedWorkingDays, deadlineFromSubmission, workingDaysBetween, TIME_ZONE } from "./calendar.js";
 import { serverNow } from "./clock.js";
+import { buildOfficerHandoffs, buildUserActivityHistory } from "./activity.js";
+import { processDueGrievances } from "./scheduler.js";
 import { AuditEvent, Grievance, Holiday, Notification, ProjectPackage, Routing, Setting, User, categories } from "./models.js";
 import { canAccessGrievance, isOfficer, isObjectId, serializeUser, toClientGrievance, visibleAuditFilter } from "./security.js";
 import { serviceOwnsPath, serviceRoles } from "./service-roles.js";
@@ -58,7 +60,7 @@ async function holidaySet() {
   const holidays = await Holiday.find({}, { date: 1, _id: 0 }).lean();
   return new Set(holidays.map((holiday) => holiday.date));
 }
-async function recordAudit(grievanceId, user, action, field, oldValue, newValue, at) {
+async function recordAudit(grievanceId, user, action, field, oldValue, newValue, at, metadata = {}) {
   await AuditEvent.create({
     grievanceId,
     actorId: user.id,
@@ -67,7 +69,8 @@ async function recordAudit(grievanceId, user, action, field, oldValue, newValue,
     field,
     oldValue,
     newValue,
-    at
+    at,
+    ...metadata
   });
 }
 const auditedGrievanceFields = [
@@ -297,8 +300,55 @@ app.get("/api/grievances/:id", requireAuth, route(async (req, res) => {
   if (!canAccessGrievance(req.user, grievance.companyId, String(grievance.currentOfficerId))) return res.status(404).json({ error: "Grievance not found." });
   const historyQuery = AuditEvent.find({ grievanceId: grievance._id, ...visibleAuditFilter(req.user) }).sort({ at: 1 });
   if (!isOfficer(req.user.role)) historyQuery.select("-actorId");
-  const history = await historyQuery.lean();
+  const history = buildUserActivityHistory(await historyQuery.lean());
   return res.json({ grievance: toClientGrievance(grievance, req.user), history });
+}));
+app.post("/api/grievances/:id/deadline-extensions", requireAuth, requireRole("admin"), route(async (req, res) => {
+  if (!requireObjectId(req.params.id)) return res.status(400).json({ error: "Invalid grievance id." });
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  const workingDays = body.workingDays;
+  const reason = typeof body.reason === "string" ? body.reason.trim() : "";
+  if (!Number.isInteger(workingDays) || workingDays < 1 || workingDays > 30) {
+    return res.status(400).json({ error: "Choose an extension from 1 to 30 working days." });
+  }
+  if (reason.length < 10 || reason.length > 500) {
+    return res.status(400).json({ error: "Provide a reason between 10 and 500 characters." });
+  }
+  const grievance = await Grievance.findById(req.params.id);
+  if (!grievance) return res.status(404).json({ error: "Grievance not found." });
+  if (!["submitted", "acknowledged", "under_review", "reopened"].includes(grievance.status) || grievance.pausedAt) {
+    return res.status(409).json({ error: "Only active grievances with a running SLA can be extended." });
+  }
+  const now = await serverNow();
+  if (grievance.currentDeadlineAt <= now) {
+    return res.status(409).json({ error: "The current deadline has passed; the SLA handoff must be processed before an extension." });
+  }
+  const currentDeadlineAt = grievance.currentDeadlineAt;
+  const nextDeadlineAt = addWorkingDays(currentDeadlineAt, workingDays, await holidaySet());
+  const updates = { currentDeadlineAt: nextDeadlineAt };
+  if (grievance.status === "submitted" && grievance.currentLevel === 1 && grievance.acknowledgementDeadlineAt) {
+    updates.acknowledgementDeadlineAt = nextDeadlineAt;
+  }
+  const updated = await Grievance.findOneAndUpdate({
+    _id: grievance._id,
+    currentLevel: grievance.currentLevel,
+    currentOfficerId: grievance.currentOfficerId,
+    currentDeadlineAt,
+    status: grievance.status,
+    pausedAt: { $exists: false }
+  }, { $set: updates }, { new: true });
+  if (!updated) return res.status(409).json({ error: "The grievance changed while the extension was being applied. Refresh and try again." });
+  await recordAudit(
+    grievance._id,
+    req.user,
+    "deadline_extended",
+    "currentDeadlineAt",
+    currentDeadlineAt.toISOString(),
+    nextDeadlineAt.toISOString(),
+    now,
+    { reason, extensionWorkingDays: workingDays }
+  );
+  return res.json({ grievance: toClientGrievance(updated.toObject(), req.user) });
 }));
 app.post("/api/grievances/:id/actions", requireAuth, route(async (req, res) => {
   if (!requireObjectId(req.params.id)) return res.status(400).json({ error: "Invalid grievance id." });
@@ -506,7 +556,7 @@ app.get("/api/grievances/:id/history", requireAuth, route(async (req, res) => {
   if (!grievance || !canAccessGrievance(req.user, grievance.companyId, String(grievance.currentOfficerId))) return res.status(404).json({ error: "Grievance not found." });
   const historyQuery = AuditEvent.find({ grievanceId: req.params.id, ...visibleAuditFilter(req.user) }).sort({ at: 1 });
   if (!isOfficer(req.user.role)) historyQuery.select("-actorId");
-  const history = await historyQuery.lean();
+  const history = buildUserActivityHistory(await historyQuery.lean());
   return res.json({ history });
 }));
 app.get("/api/notifications", requireAuth, route(async (req, res) => {
@@ -578,7 +628,29 @@ app.get("/api/dashboard", requireAuth, requireRole("officer_l1", "officer_l2", "
   const averageResolutionWorkingDays = resolved.length === 0 ? 0 : Math.round(
     resolved.reduce((total, item) => total + workingDaysBetween(item.submittedAt, item.resolvedAt, holidays), 0) / resolved.length * 10
   ) / 10;
-  return res.json({ openTotal: open.length, overdue, byLevel, byCategory, ageing, activity, breachRate, averageResolutionWorkingDays });
+  let handoffs = [];
+  if (req.user.role !== "admin") {
+    const transfers = await AuditEvent.find({
+      action: "escalated",
+      field: "currentOfficerId",
+      oldValue: req.user.id
+    }).sort({ at: -1 }).limit(50).lean();
+    if (transfers.length > 0) {
+      const grievanceIds = [...new Set(transfers.map((event) => String(event.grievanceId)))];
+      const relatedEvents = await AuditEvent.find({
+        action: "escalated",
+        field: { $in: ["currentLevel", "currentDeadlineAt"] },
+        $or: transfers.map((event) => ({ grievanceId: event.grievanceId, at: event.at }))
+      }).select("grievanceId at field oldValue newValue").lean();
+      const [transferredGrievances, extensions] = await Promise.all([
+        Grievance.find({ _id: { $in: grievanceIds } }).select("grievanceNumber subject packageId").lean(),
+        AuditEvent.find({ action: "deadline_extended", grievanceId: { $in: grievanceIds } })
+          .select("grievanceId at newValue reason extensionWorkingDays").sort({ at: -1 }).lean()
+      ]);
+      handoffs = buildOfficerHandoffs(transfers, relatedEvents, transferredGrievances, extensions);
+    }
+  }
+  return res.json({ openTotal: open.length, overdue, byLevel, byCategory, ageing, activity, breachRate, averageResolutionWorkingDays, handoffs });
 }));
 app.get("/api/admin/holidays", requireAuth, requireRole("admin"), route(async (_req, res) => {
   const holidays = await Holiday.find({}).sort({ date: 1 }).lean();
@@ -676,14 +748,16 @@ app.put("/api/admin/test-clock", requireAuth, requireRole("admin"), route(async 
     { $set: { key: "testClock", value: new Date(now) } },
     { upsert: true, new: true }
   ).lean();
-  return res.json({ now: updated?.value });
+  const scheduler = await processDueGrievances();
+  return res.json({ now: updated?.value, scheduler });
 }));
 app.delete("/api/admin/test-clock", requireAuth, requireRole("admin"), route(async (_req, res) => {
   if (process.env.ENABLE_TEST_CLOCK !== "true" || process.env.NODE_ENV === "production") {
     return res.status(404).json({ error: "Test clock is disabled." });
   }
   await Setting.deleteOne({ key: "testClock" });
-  return res.status(204).send();
+  const scheduler = await processDueGrievances();
+  return res.json({ scheduler });
 }));
 app.use((error, _req, res, _next) => {
   if (error instanceof mongoose.Error.MongooseServerSelectionError || error instanceof mongoose.mongo.MongoNetworkError || error instanceof mongoose.mongo.MongoServerSelectionError) {

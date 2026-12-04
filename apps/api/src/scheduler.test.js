@@ -61,7 +61,8 @@ describe("SLA scheduler", () => {
       action: "escalated",
       field: "currentOfficerId",
       oldValue: String(officer1),
-      newValue: String(officer2)
+      newValue: String(officer2),
+      reason: "Level 1 acknowledgement deadline passed."
     }));
     expect(auditSpy).toHaveBeenCalledWith(expect.objectContaining({
       action: "escalated",

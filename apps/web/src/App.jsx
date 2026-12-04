@@ -290,6 +290,7 @@ function Login({ onLogin }) {
               <button onClick={() => setEmail("contractor@rodic.demo")}><span className="demo-avatar avatar-sand">C</span><span>Contractor</span></button>
               <button onClick={() => setEmail("l1@rodic.demo")}><span className="demo-avatar avatar-blue">L1</span><span>Officer L1</span></button>
               <button onClick={() => setEmail("l2@rodic.demo")}><span className="demo-avatar avatar-violet">L2</span><span>Director L2</span></button>
+              <button onClick={() => setEmail("l3@rodic.demo")}><span className="demo-avatar avatar-violet">L3</span><span>Chief Engineer L3</span></button>
               <button onClick={() => setEmail("admin@rodic.demo")}><span className="demo-avatar avatar-green">A</span><span>Admin</span></button>
             </div>
           </div>
@@ -463,6 +464,7 @@ function App() {
           {activePage === "grievances" && <GrievanceList
     items={filtered}
     isContractor={isContractor}
+    handoffs={dashboard?.handoffs ?? []}
     loading={loading}
     search={search}
     setSearch={setSearch}
@@ -472,7 +474,7 @@ function App() {
     onOpen={openGrievance}
   />}
           {activePage === "notifications" && <Notifications items={notifications} token={token} onRefresh={refresh} />}
-          {activePage === "settings" && isAdmin && <AdminSettings token={token} clock={clock} setClock={setClock} settingClock={settingClock} setSettingClock={setSettingClock} />}
+          {activePage === "settings" && isAdmin && <AdminSettings token={token} clock={clock} setClock={setClock} settingClock={settingClock} setSettingClock={setSettingClock} onRefresh={refresh} />}
           {activePage === "team" && isAdmin && <TeamRouting token={token} />}
         </div>
       </main>
@@ -514,6 +516,7 @@ function Overview(props) {
         <MetricCard label={contractor ? "Breached SLAs" : "SLA breaches"} value={loading ? "\u2014" : breachedCount} icon={<CircleAlert size={19} />} tone="red" footer={<><span className="metric-muted">Across active cases</span><span className="metric-note red-note">{breachedCount === 0 ? "All on track" : "Needs attention"}</span></>} />
         <MetricCard label={contractor ? "Resolved" : "Avg. resolution"} value={loading ? "\u2014" : contractor ? grievances.filter((g) => g.status === "resolved" || g.status === "closed").length : `${dashboard?.averageResolutionWorkingDays ?? 0}d`} icon={<Check size={19} />} tone="green" footer={<><span className="metric-muted">Working-day average</span><span className="metric-note green-note"><Activity size={13} /> {isAdmin ? "Project-wide" : "Assigned cases"}</span></>} />
       </section>
+      {!contractor && (dashboard?.handoffs ?? []).length > 0 && <HandoffList handoffs={dashboard.handoffs} />}
 
       {!contractor && <section className="analytics-grid">
           <div className="panel analytics-main">
@@ -581,6 +584,7 @@ function MetricCard(props) {
 function GrievanceList(props) {
   return <>
     <div className="page-heading compact-heading"><div><div className="eyebrow">CASE REGISTER</div><h1>{props.isContractor ? "My grievances" : "Grievances"}</h1><p>Track ownership, status, and response deadlines.</p></div>{props.isContractor && <button className="button button-primary" onClick={props.onNew}><Plus size={17} /> Raise a grievance</button>}</div>
+    {!props.isContractor && props.handoffs.length > 0 && <HandoffList handoffs={props.handoffs} />}
     <div className="panel list-panel">
       <div className="list-toolbar"><div className="search-field"><Search size={17} /><input placeholder="Search by id, subject, package…" value={props.search} onChange={(event) => props.setSearch(event.target.value)} /></div><div className="toolbar-right"><div className="filter-select"><Filter size={15} /><select value={props.statusFilter} onChange={(event) => props.setStatusFilter(event.target.value)}><option value="all">All statuses</option>{["submitted", "acknowledged", "under_review", "awaiting_contractor", "resolved", "closed", "breached"].map((status) => <option key={status} value={status}>{titleCase(status)}</option>)}</select><ChevronDown size={14} /></div><button className="button button-light" onClick={() => {
     props.setSearch("");
@@ -598,6 +602,15 @@ function GrievanceList(props) {
       <div className="table-footer"><span>Showing <b>{props.items.length}</b> grievances</span><span>Deadlines are calculated in working days</span></div>
     </div>
   </>;
+}
+function HandoffList({ handoffs }) {
+  return <section className="panel handoff-panel">
+    <div className="panel-head"><div><h3>Previously assigned · SLA handoffs</h3><p>These cases left your active queue after the recorded deadline. Handoff records are read-only.</p></div></div>
+    <div className="handoff-list">{handoffs.map((handoff) => <div className="handoff-row" key={handoff._id}>
+      <div className="handoff-case"><b>{handoff.grievanceNumber} · {handoff.packageId}</b><span>{handoff.subject}</span><small>Level {handoff.fromLevel} → Level {handoff.toLevel}</small></div>
+      <div className="handoff-meta"><b className="handoff-reason">{handoff.reason}</b><span>Deadline missed: {formatDate(handoff.missedDeadlineAt)}</span><span>Transferred: {formatDate(handoff.transferredAt)}</span>{handoff.deadlineExtension && <span>Admin extension: +{handoff.deadlineExtension.workingDays} working days on {formatDate(handoff.deadlineExtension.extendedAt)}. {handoff.deadlineExtension.reason}</span>}</div>
+    </div>)}</div>
+  </section>;
 }
 function EmptyState({ label }) {
   return <div className="empty-state"><span><FileText size={20} /></span><b>{label}</b><small>When a grievance is available, it will appear here.</small></div>;
@@ -696,9 +709,19 @@ function GrievanceDetail(props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [history, setHistory] = useState([]);
-  useEffect(() => {
-    void request(`/api/grievances/${item._id}/history`, token).then((data) => setHistory(data.history)).catch((reason) => setError(reason instanceof Error ? reason.message : "Unable to load activity history."));
+  const [extensionDays, setExtensionDays] = useState("1");
+  const [extensionReason, setExtensionReason] = useState("");
+  const loadHistory = useCallback(async () => {
+    try {
+      const data = await request(`/api/grievances/${item._id}/history`, token);
+      setHistory(data.history);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Unable to load activity history.");
+    }
   }, [item._id, token]);
+  useEffect(() => {
+    void loadHistory();
+  }, [loadHistory]);
   async function downloadAttachment(url, filename) {
     setError("");
     try {
@@ -727,6 +750,7 @@ function GrievanceDetail(props) {
       });
       setReply("");
       await props.onRefresh();
+      await loadHistory();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Action could not be completed.");
     } finally {
@@ -747,8 +771,26 @@ function GrievanceDetail(props) {
       setReply("");
       setNoteFiles(null);
       await props.onRefresh();
+      await loadHistory();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Note could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function extendDeadline() {
+    setBusy(true);
+    setError("");
+    try {
+      await request(`/api/grievances/${item._id}/deadline-extensions`, token, {
+        method: "POST",
+        body: JSON.stringify({ workingDays: Number(extensionDays), reason: extensionReason.trim() })
+      });
+      setExtensionReason("");
+      await props.onRefresh();
+      await loadHistory();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The deadline could not be extended.");
     } finally {
       setBusy(false);
     }
@@ -759,6 +801,9 @@ function GrievanceDetail(props) {
   const canResolve = officer && ["acknowledged", "under_review", "reopened"].includes(item.status);
   const canContractorReply = contractor && item.status === "awaiting_contractor";
   const canAccept = contractor && item.status === "resolved";
+  const canExtendDeadline = user.role === "admin"
+    && ["submitted", "acknowledged", "under_review", "reopened"].includes(item.status)
+    && !item.pausedAt;
   const latestStatus = item.status;
   return <div className="detail-backdrop" onMouseDown={(event) => {
     if (event.target === event.currentTarget) props.onClose();
@@ -770,6 +815,14 @@ function GrievanceDetail(props) {
         <h2 className="detail-title">{item.subject}</h2>
         <div className="detail-subtitle"><span><Building2 size={14} />{item.packageId}</span><span><FileText size={14} />{titleCase(item.category)}</span><span>Raised {formatDate(item.submittedAt)}</span></div>
         <div className="deadline-banner"><span className="deadline-icon"><Clock3 size={17} /></span><div><small>{item.status === "resolved" ? "REOPEN WINDOW ENDS" : "CURRENT SLA DEADLINE"}</small><b>{formatDate(item.currentDeadlineAt)}</b>{item.originalDeadlineAt !== item.currentDeadlineAt && <small className="original-deadline">Original SLA: {formatDate(item.originalDeadlineAt)}</small>}</div><span className="level-chip"><span className={`level-dot level-${item.currentLevel}`} />Level {item.currentLevel}</span></div>
+        {canExtendDeadline && <div className="detail-section deadline-extension">
+          <div className="section-title"><h3>Extend SLA deadline</h3><span className="private-label">Admin only</span></div>
+          <div className="extension-fields">
+            <label className="form-field"><span>Additional working days</span><input type="number" min="1" max="30" step="1" value={extensionDays} onChange={(event) => setExtensionDays(event.target.value)} required /></label>
+            <label className="form-field"><span>Reason (required)</span><textarea value={extensionReason} onChange={(event) => setExtensionReason(event.target.value)} minLength={10} maxLength={500} rows={2} placeholder="Explain why this deadline needs to change." required /></label>
+          </div>
+          <button className="button button-light" disabled={busy || !Number.isInteger(Number(extensionDays)) || Number(extensionDays) < 1 || Number(extensionDays) > 30 || extensionReason.trim().length < 10} onClick={() => void extendDeadline()}>Extend deadline</button>
+        </div>}
         <div className="detail-section"><div className="section-title"><h3>Grievance details</h3>{item.amountInvolved !== void 0 && <span className="amount-chip">₹{item.amountInvolved.toLocaleString("en-IN")}</span>}</div><p className="detail-description">{item.description}</p>{item.relatedReference && <div className="reference-row"><span>Related reference</span><b>{item.relatedReference}</b></div>}{item.attachments?.length > 0 && <div className="attachment-list">{item.attachments.map((file) => <button key={file._id} onClick={() => void downloadAttachment(`/api/grievances/${item._id}/attachments/${file._id}`, file.originalName)}><FileText size={15} />{file.originalName}<ArrowDownToLine size={14} /></button>)}</div>}</div>
         <div className="detail-section"><div className="section-title"><h3>Conversation</h3><span className="private-label"><ShieldCheck size={13} /> Visible to both parties</span></div>
           {(item.publicMessages ?? []).length === 0 ? <p className="muted small-copy">No messages yet.</p> : <div className="message-list">{item.publicMessages?.map((message) => <div className={`message-card ${message.authorRole === "contractor" ? "message-contractor" : ""}`} key={message._id}><div className="message-head"><b>{message.authorName}</b><span>{titleCase(message.authorRole)}</span><time>{formatDate(message.createdAt)}</time></div><p>{message.text}</p></div>)}</div>}
@@ -781,7 +834,15 @@ function GrievanceDetail(props) {
           <button className="button button-light note-button" disabled={busy || reply.trim().length < 2} onClick={() => void addInternalNote()}>Add internal note</button>
         </div>}
         <div className="detail-section"><div className="section-title"><h3>Activity history</h3><span className="private-label"><Activity size={13} /> Audit trail</span></div>
-          <div className="timeline">{history.map((event) => <div className="timeline-item" key={event._id}><span className="timeline-dot" /><div><b>{titleCase(event.action)}</b><p>{event.actorName} · {titleCase(event.field.replace(/([a-z])([A-Z])/g, "$1 $2"))}: {event.oldValue == null ? "\u2014" : String(event.oldValue)} → {event.newValue == null ? "\u2014" : String(event.newValue)}</p><time>{formatDate(event.at)}</time></div></div>)}</div>
+          {history.length === 0 ? <p className="muted small-copy">No activity recorded yet.</p> : <div className="timeline">{history.map((event) => <div className="timeline-item" key={event._id}><span className="timeline-dot" /><div>
+            <b>{event.title}</b>
+            <p>{event.actorName}{event.detail ? ` · ${event.detail}` : ""}{event.attachments.length > 0 ? ` · Attachments: ${event.attachments.join(", ")}` : ""}</p>
+            {event.action === "escalated" && <p className="activity-detail">{event.reason} · Level {event.fromLevel} → Level {event.toLevel}. Missed deadline: {formatDate(event.oldDeadlineAt)}</p>}
+            {event.action === "breached" && <p className="activity-detail">{event.reason}</p>}
+            {event.action === "auto_closed" && <p className="activity-detail">{event.reason}</p>}
+            {event.action === "deadline_extended" && <p className="activity-detail">{event.extensionWorkingDays} working days · {formatDate(event.oldDeadlineAt)} → {formatDate(event.newDeadlineAt)}. Reason: {event.reason}</p>}
+            <time>{formatDate(event.at)}</time>
+          </div></div>)}</div>}
         </div>
         {error && <div className="inline-error detail-error"><CircleAlert size={15} />{error}</div>}
         {(canAskInfo || canContractorReply || canResolve || canAccept || canReview || canAck) && <div className="action-panel"><div className="action-label">{contractor ? "Your next step" : "Officer actions"}</div>
@@ -836,7 +897,8 @@ function AdminSettings(props) {
     setMessage("");
     try {
       await request("/api/admin/test-clock", props.token, { method: "PUT", body: JSON.stringify({ now: parseIstDateTimeInput(props.clock) }) });
-      setMessage("Test clock updated. SLA workers use this time on their next run.");
+      await props.onRefresh();
+      setMessage("Test clock updated. SLA checks completed and the dashboard refreshed.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to set the test clock.");
     } finally {
@@ -850,7 +912,8 @@ function AdminSettings(props) {
     try {
       await request("/api/admin/test-clock", props.token, { method: "DELETE" });
       props.setClock("");
-      setMessage("Test clock cleared; server time is active.");
+      await props.onRefresh();
+      setMessage("Test clock cleared. Server-time SLA checks completed and the dashboard refreshed.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Unable to clear the test clock.");
     } finally {
@@ -867,8 +930,8 @@ function AdminSettings(props) {
       </section>
       <section className="panel settings-card clock-card"><div className="settings-icon settings-icon-violet"><Clock3 size={19} /></div><div className="dev-label">DEVELOPMENT ONLY</div><h3>Test clock</h3><p>Set the server clock to rehearse SLA deadlines and escalations. This control is disabled in production.</p>
         <label className="form-field"><span>Simulated time (IST)</span><input type="datetime-local" value={props.clock} onChange={(event) => props.setClock(event.target.value)} /></label>
-        <div className="clock-actions"><button className="button button-primary" disabled={props.settingClock || !props.clock} onClick={() => void setTestClock()}>{props.settingClock ? "Saving\u2026" : "Set test time"}</button><button className="button button-light" disabled={props.settingClock} onClick={() => void clearTestClock()}>Use server time</button></div>
-        <div className="clock-tip"><CircleAlert size={15} /><span>Escalation checks run every minute and once when the server starts.</span></div>
+        <div className="clock-actions"><button className="button button-primary" disabled={props.settingClock || !props.clock} onClick={() => void setTestClock()}>{props.settingClock ? "Applying\u2026" : "Set test time"}</button><button className="button button-light" disabled={props.settingClock} onClick={() => void clearTestClock()}>{props.settingClock ? "Applying\u2026" : "Use server time"}</button></div>
+        <div className="clock-tip"><CircleAlert size={15} /><span>SLA checks run immediately after a test clock change and every minute otherwise.</span></div>
       </section>
     </div>
   </>;

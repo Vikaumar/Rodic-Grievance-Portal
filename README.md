@@ -110,13 +110,13 @@ These are demo credentials, not production credentials. Replace them and set a s
 5. Return to the contractor account and reply to the request. The paused SLA resumes with its deadline extended by the paused working days.
 6. Resolve the case with a written response. The contractor can accept it or dispute it within the 10-working-day window.
 7. Open **Overview** and **Notifications** to inspect the dashboard, audit trail, and status/escalation messages.
-8. Use the admin test clock to advance a due case and observe the next escalation. The SLA worker also runs a catch-up pass when it starts.
+8. Use the admin test clock to advance a due case and observe the immediate escalation. The SLA worker also runs a catch-up pass when it starts.
 
 ### Panel calendar scenario
 
 The demo holiday list includes **Monday, December 7, 2026**. Set the test clock to **Friday, December 4, 2026 at 17:00 IST**, submit a grievance, and inspect its Level 1 acknowledgement deadline: **Tuesday, December 8 at 17:00 IST**. Place the grievance in **Awaiting contractor**, advance the clock over two working days, reply as the contractor, and check that the deadline moves forward by exactly two working days.
 
-To exercise escalation, advance beyond the current deadline and allow the minute poll to run, or restart the SLA worker for an immediate catch-up pass. Repeating the check must not duplicate an escalation.
+To exercise escalation, advance beyond the current deadline. Changing the development test clock triggers an immediate SLA check; the regular minute poll and startup catch-up remain active. Repeating the check must not duplicate an escalation.
 
 ## Architecture at a glance
 
@@ -245,7 +245,7 @@ flowchart LR
 | Level 1 officer | Acknowledge, review, request contractor information, add internal notes and attachments, resolve with a written reply |
 | Level 2 officer | Receive escalations routed to Level 2, review, request information, add private notes, resolve |
 | Level 3 officer | Receive escalations routed to Level 3, review, add private notes, resolve, monitor final SLA breaches |
-| Admin | Manage users, packages, package/category routing, holidays, and the development-only test clock; view project-wide dashboard data |
+| Admin | Manage users, packages, package/category routing, holidays, and the development-only test clock; extend active case deadlines with a required reason; view project-wide dashboard data |
 
 ## SLA calendar and escalation
 
@@ -262,7 +262,7 @@ flowchart LR
 
 When the status is **Awaiting contractor**, the SLA clock pauses. A contractor reply resumes the workflow and moves the current deadline forward by the paused working days. The case detail shows the original and current deadline.
 
-The development test clock is persisted in MongoDB and is available under **Settings → Test clock** when `ENABLE_TEST_CLOCK=true` and `NODE_ENV` is not `production`.
+Admins can extend an active, running SLA by 1-30 working days before its current deadline. Each extension requires a reason and is recorded with the previous deadline, new deadline, administrator, and time. The development test clock remains a separate simulation control; it is persisted in MongoDB and is available under **Settings → Test clock** when `ENABLE_TEST_CLOCK=true` and `NODE_ENV` is not `production`.
 
 ## Dashboard and audit trail
 
@@ -274,7 +274,7 @@ Officer and administrator dashboards provide:
 - Average resolution time in working days
 - Submission and resolution activity over the last four months
 
-The grievance history records the actor, action, field, old value, new value, and time for submission, workflow changes, deadline shifts, escalation, closure, replies, attachments, and internal-note actions. Contractor-facing history omits internal-note events and routing identifiers.
+The activity history groups user actions and important SLA milestones (escalations, final breaches, and automatic closures) into concise entries rather than listing each changed field. Full field-level audit records remain stored. Contractor-facing history omits internal-note events and routing identifiers. When a deadline escalation moves a case out of an officer's active queue, the former assignee sees a read-only handoff summary on both the dashboard and Grievances page, including the reason, missed deadline, transfer time, and any admin extension that led to the missed deadline. This does not restore access to the case details.
 
 ## API map
 
@@ -290,11 +290,12 @@ All endpoints except health and login require a bearer token unless marked other
 | `GET /api/grievances/duplicates` | Contractor | Find possible matching cases |
 | `GET /api/grievances/:id` | Signed in | Read an accessible grievance and its visible history |
 | `POST /api/grievances/:id/actions` | Signed in | Acknowledge, review, pause, reply, resolve, close, or dispute |
+| `POST /api/grievances/:id/deadline-extensions` | Admin | Extend an active SLA by 1-30 working days with a required reason |
 | `/api/grievances/:id/attachments` | Signed in | Add or download accessible public attachments |
 | `/api/grievances/:id/internal-notes` | Officer or admin | Add private notes and private attachments |
-| `GET /api/grievances/:id/history` | Signed in | Read privacy-filtered audit history |
+| `GET /api/grievances/:id/history` | Signed in | Read privacy-filtered user activity summaries |
 | `/api/notifications` | Signed in | Read and mark recipient-scoped notifications |
-| `GET /api/dashboard` | Officer or admin | Load operational metrics |
+| `GET /api/dashboard` | Officer or admin | Load operational metrics and former-assignee handoff summaries |
 | `/api/admin/holidays`, `/api/admin/routing`, `/api/admin/users`, `/api/admin/packages` | Admin | Manage project configuration |
 | `/api/admin/test-clock` | Admin in development | Read, set, or clear the simulated server time |
 
