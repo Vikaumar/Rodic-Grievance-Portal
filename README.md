@@ -122,7 +122,7 @@ To exercise escalation, advance beyond the current deadline. Changing the develo
 
 ## Screenshots and presentation
 
-The screenshots show the hosted contractor portal with a fictional showcase grievance.
+The screenshots show the hosted contractor portal with a fictional showcase grievance. The 10-slide presentation covers the problem, workflow, data and audit trail, SLAs, architecture, security, and demo case.
 
 ### Contractor dashboard
 
