@@ -19,8 +19,5 @@
     "vercel-build": "npm run build -w @grievance/api && npm run build -w @grievance/web && node scripts/copy-web-build.mjs",
     "test": "npm run test -w @grievance/api",
     "seed": "npm run seed -w @grievance/api"
-  },
-  "dependencies": {
-    "express": "^4.22.3"
   }
 }

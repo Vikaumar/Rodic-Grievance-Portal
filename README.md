@@ -304,12 +304,12 @@ All endpoints except health and login require a bearer token unless marked other
 
 ## Free-tier single-project Vercel deployment
 
-The frontend and API are deployed together in **one Vercel project** rooted at the repository root. Vercel serves the Vite build from `public/` and routes API requests to the Express application. MongoDB and private attachments remain external services; GitHub Actions invokes the SLA endpoint every five minutes. Vercel does not start the in-process scheduler or seed demo users.
+The frontend and API are deployed together in **one Vercel project** rooted at the repository root. The build writes the Vite output to `public/`; Vercel serves it as static output and rewrites `/api/*` requests to one Express function at `api/index.mjs`. MongoDB and private attachments remain external services; GitHub Actions invokes the SLA endpoint every five minutes. Vercel does not start the in-process scheduler or seed demo users.
 
 This is a no-paid-service setup only while each provider's free plan and quotas remain available. [Vercel Hobby is for personal, non-commercial use](https://vercel.com/docs/plans/hobby); confirm the current terms before using it for a business. [Atlas](https://www.mongodb.com/pricing), [Blob](https://vercel.com/docs/vercel-blob/usage-and-pricing), and [GitHub Actions](https://docs.github.com/en/billing/managing-billing-for-your-products/managing-billing-for-github-actions) limits can change. This repository is public, so standard GitHub-hosted workflow runners are free under current GitHub Actions rules; a five-minute schedule on a private repository may consume more than the included monthly minutes. [GitHub may delay scheduled runs](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#schedule), so an SLA check can run later than its five-minute interval.
 
 1. Create a free MongoDB Atlas cluster and a dedicated database user restricted to this app's database. Add a network rule that permits the API to connect. Vercel Hobby does not provide a fixed outbound IP by default; avoid broad `0.0.0.0/0` access for sensitive production data. If a class demo requires it, use a unique strong database password and grant the database user only the required database permissions.
-2. To consolidate existing web and API Vercel projects, keep the API project that already has `MONGODB_URI` and change its **Root Directory** to the repository root (`.`). Select **Express** as the **Framework Preset**. This retains that project's environment variables; do not delete the old web project until the consolidated deployment works. The root [vercel.json](./vercel.json) selects the `vercel-build` command, which builds the web app and copies it into Vercel's static `public/` directory. Leave Output Directory at its default. Use Node.js 22.
+2. To consolidate existing web and API Vercel projects, keep the API project that already has `MONGODB_URI` and change its **Root Directory** to the repository root (`.`). This retains that project's environment variables; do not delete the old web project until the consolidated deployment works. The root [vercel.json](./vercel.json) selects Vercel's **Other** framework preset, runs `vercel-build`, and serves its `public/` output. These settings are defined in the repository, so do not override the Framework Preset or Output Directory in the dashboard. Use Node.js 22.
 3. Configure Production environment variables in this same project:
    - `MONGODB_URI`: the Atlas connection string. If it is already set in this Vercel project's Production environment, keep the existing value; a local `.env` value is not automatically uploaded.
    - `JWT_SECRET`: a unique random value of at least 32 characters.
@@ -374,7 +374,7 @@ The frontend is production-built with Vite. The application source is plain Java
 | `apps/web/src/` | React JSX portal screens, client-side API calls, and styles |
 | `apps/gateway/src/server.js` | Public API gateway and health aggregation |
 | `apps/api/src/app.js` | API routes guarded by the selected service role |
-| `src/index.mjs` | Unified Vercel Express entrypoint for frontend static assets and API routes |
+| `api/index.mjs` | Shared Express function for all Vercel `/api/*` routes |
 | `scripts/copy-web-build.mjs` | Copies the Vite build into Vercel's static `public/` directory |
 | `apps/api/src/service-roles.js` | Maps API routes to their owning service |
 | `apps/api/src/calendar.js` | IST working-day and SLA deadline calculations |
