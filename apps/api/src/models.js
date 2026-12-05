@@ -47,6 +47,7 @@ const attachmentSchema = new Schema({
   originalName: { type: String, required: true },
   mimeType: { type: String, required: true },
   size: { type: Number, required: true },
+  storageProvider: { type: String, enum: ["local", "vercel_blob"], default: "local" },
   uploadedBy: { type: Schema.Types.ObjectId, ref: "User", required: true },
   uploadedAt: { type: Date, required: true, default: Date.now }
 }, { _id: true });

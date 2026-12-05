@@ -155,6 +155,78 @@ const demoCases = [
     submittedDaysAgo: 0
   }
 ];
+async function ensureDemoHandoffEvents(grievanceId, sample, routing, originalDeadlineAt, holidayDates, localNow) {
+  let previousTransferAt;
+  for (let fromLevel = 1; fromLevel < sample.currentLevel; fromLevel += 1) {
+    const levelFilter = {
+      grievanceId,
+      action: "escalated",
+      field: "currentLevel",
+      oldValue: fromLevel,
+      newValue: fromLevel + 1
+    };
+    const existingLevelEvent = await AuditEvent.findOne(levelFilter).sort({ at: 1 }).lean();
+    const missedDeadlineAt = fromLevel === 1
+      ? originalDeadlineAt
+      : deadlineFromSubmission(previousTransferAt, 5, holidayDates);
+    const transferAt = existingLevelEvent?.at
+      ?? new Date(Math.max(
+        missedDeadlineAt.getTime() + 60 * 60 * 1000,
+        localNow.toJSDate().getTime() - (sample.currentLevel - fromLevel) * 3 * 60 * 60 * 1000
+      ));
+    const fromOfficerId = routing[`level${fromLevel}OfficerId`];
+    const toOfficerId = routing[`level${fromLevel + 1}OfficerId`];
+    const newDeadlineAt = deadlineFromSubmission(transferAt, 5, holidayDates);
+    if (!existingLevelEvent) {
+      await AuditEvent.create({
+        grievanceId,
+        actorId: toOfficerId,
+        actorName: "System",
+        action: "escalated",
+        field: "currentLevel",
+        oldValue: fromLevel,
+        newValue: fromLevel + 1,
+        at: transferAt
+      });
+    }
+    const transferFilter = {
+      grievanceId,
+      action: "escalated",
+      field: "currentOfficerId",
+      oldValue: String(fromOfficerId),
+      at: transferAt
+    };
+    if (!await AuditEvent.exists(transferFilter)) {
+      await AuditEvent.create({
+        ...transferFilter,
+        actorId: toOfficerId,
+        actorName: "System",
+        newValue: String(toOfficerId),
+        reason: fromLevel === 1 && sample.status === "submitted"
+          ? "Level 1 acknowledgement deadline passed."
+          : `Level ${fromLevel} SLA deadline passed.`,
+        at: transferAt
+      });
+    }
+    const deadlineFilter = {
+      grievanceId,
+      action: "escalated",
+      field: "currentDeadlineAt",
+      at: transferAt
+    };
+    if (!await AuditEvent.exists(deadlineFilter)) {
+      await AuditEvent.create({
+        ...deadlineFilter,
+        actorId: toOfficerId,
+        actorName: "System",
+        oldValue: missedDeadlineAt,
+        newValue: newDeadlineAt,
+        at: transferAt
+      });
+    }
+    previousTransferAt = transferAt;
+  }
+}
 async function seedDemoData() {
   const passwordHash = await bcrypt.hash(demoPassword, 12);
   const accountSpecs = [
@@ -298,9 +370,9 @@ async function seedDemoData() {
       },
       { upsert: true }
     );
+    const grievance = await Grievance.findOne({ grievanceNumber }).select("_id").lean();
+    if (!grievance) throw new Error(`Seeded grievance ${grievanceNumber} could not be loaded.`);
     if (upsert.upsertedCount > 0) {
-      const grievance = await Grievance.findOne({ grievanceNumber }).select("_id").lean();
-      if (!grievance) throw new Error(`Seeded grievance ${grievanceNumber} could not be loaded.`);
       await AuditEvent.create({
         grievanceId: grievance._id,
         actorId: raisedBy,
@@ -311,18 +383,6 @@ async function seedDemoData() {
         newValue: "submitted",
         at: submittedAt
       });
-      if (sample.currentLevel > 1) {
-        await AuditEvent.create({
-          grievanceId: grievance._id,
-          actorId: currentOfficerId,
-          actorName: "System",
-          action: "escalated",
-          field: "currentLevel",
-          oldValue: sample.currentLevel - 1,
-          newValue: sample.currentLevel,
-          at: localNow.minus({ hours: 3 }).toJSDate()
-        });
-      }
       if (sample.status !== "submitted") {
         await AuditEvent.create({
           grievanceId: grievance._id,
@@ -336,6 +396,7 @@ async function seedDemoData() {
         });
       }
     }
+    await ensureDemoHandoffEvents(grievance._id, sample, routing, originalDeadlineAt, holidayDates, localNow);
   }
   console.log("Demo data is ready.");
 }

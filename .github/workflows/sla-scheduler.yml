@@ -1,0 +1,33 @@
+name: SLA deadline checks
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sla-deadline-check
+  cancel-in-progress: false
+
+jobs:
+  process-due-grievances:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Invoke the protected SLA endpoint
+        env:
+          VERCEL_API_URL: ${{ secrets.VERCEL_API_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$VERCEL_API_URL" || -z "$CRON_SECRET" ]]; then
+            echo "Configure the VERCEL_API_URL and CRON_SECRET repository secrets."
+            exit 1
+          fi
+          curl --fail-with-body --silent --show-error \
+            --request POST \
+            --header "Authorization: Bearer ${CRON_SECRET}" \
+            "${VERCEL_API_URL%/}/api/cron/sla"

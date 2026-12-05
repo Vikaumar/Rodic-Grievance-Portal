@@ -42,7 +42,8 @@ import {
   XAxis,
   YAxis
 } from "recharts";
-const API = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+const API = import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? "http://localhost:3000" : "");
+const USE_VERCEL_BLOB_UPLOADS = import.meta.env.VITE_USE_VERCEL_BLOB === "true";
 const categories = [
   ["payment_delay", "Payment delay"],
   ["rfi_inspection_delay", "RFI / inspection delay"],
@@ -69,6 +70,25 @@ async function request(path, token, init) {
   }
   if (response.status === 204) return void 0;
   return response.json();
+}
+async function uploadAttachmentFiles(token, grievanceId, files, target = "grievance", noteId) {
+  const { upload } = await import("@vercel/blob/client");
+  for (const file of Array.from(files ?? []).slice(0, 5)) {
+    await upload(`attachments/${crypto.randomUUID()}`, file, {
+      access: "private",
+      handleUploadUrl: `${API}/api/blob-upload`,
+      clientPayload: JSON.stringify({
+        grievanceId,
+        target,
+        noteId,
+        originalName: file.name,
+        mimeType: file.type
+      }),
+      headers: { Authorization: `Bearer ${token}` },
+      contentType: file.type,
+      multipart: file.size > 5 * 1024 * 1024
+    });
+  }
 }
 function formatDate(value) {
   if (!value) return "\u2014";
@@ -218,7 +238,7 @@ function HelpDialog({ user, onClose }) {
           </section>
           <section className="help-section help-connectivity">
             <h3>Having trouble connecting?</h3>
-            <p>The API health check is at <code>http://localhost:3000/api/health</code>. If it reports the database as unavailable, the API will retry automatically; check the MongoDB Atlas cluster status and Network Access IP allowlist.</p>
+            <p>The API health check is at <a href={`${API}/api/health`} target="_blank" rel="noreferrer"><code>{API || ""}/api/health</code></a>. If it reports the database as unavailable, the API will retry automatically; check the MongoDB Atlas cluster status and Network Access IP allowlist.</p>
           </section>
         </div>
         <div className="help-footer"><span><ShieldCheck size={15} /> Internal notes are visible to officers only.</span><button type="button" className="button button-primary" onClick={onClose}>Got it</button></div>
@@ -490,10 +510,11 @@ function App() {
     setSelected(null);
     setDetail(null);
   }}><div className="loading-panel" onClick={(event) => event.stopPropagation()}><div className="spinner" />Loading grievance…</div></div>}
-      {showNew && <NewGrievance token={token} user={user} onClose={() => setShowNew(false)} onCreated={async (item) => {
+      {showNew && <NewGrievance token={token} user={user} onClose={() => setShowNew(false)} onCreated={async (item, warning) => {
     setShowNew(false);
     await refresh();
     await openGrievance(item);
+    if (warning) setError(warning);
   }} />}
       {showHelp && <HelpDialog user={user} onClose={closeHelp} />}
     </div>;
@@ -663,10 +684,20 @@ function NewGrievance(props) {
       });
       let item = data.grievance;
       if (files?.length) {
-        const formData = new FormData();
-        Array.from(files).slice(0, 5).forEach((file) => formData.append("attachments", file));
-        const attachmentData = await request(`/api/grievances/${item._id}/attachments`, props.token, { method: "POST", body: formData });
-        item = { ...item, attachments: attachmentData.attachments };
+        try {
+          if (USE_VERCEL_BLOB_UPLOADS) {
+            await uploadAttachmentFiles(props.token, item._id, files);
+          } else {
+            const formData = new FormData();
+            Array.from(files).slice(0, 5).forEach((file) => formData.append("attachments", file));
+            const attachmentData = await request(`/api/grievances/${item._id}/attachments`, props.token, { method: "POST", body: formData });
+            item = { ...item, attachments: attachmentData.attachments };
+          }
+        } catch (reason) {
+          const message = reason instanceof Error ? reason.message : "The files could not be uploaded.";
+          props.onCreated(item, `Grievance submitted, but one or more attachments failed to upload: ${message}`);
+          return;
+        }
       }
       props.onCreated(item);
     } catch (reason) {
@@ -760,20 +791,56 @@ function GrievanceDetail(props) {
   async function addInternalNote() {
     setBusy(true);
     setError("");
+    let noteSaved = false;
+    let attachmentUploadFailed = false;
     try {
-      const body = new FormData();
-      body.append("text", reply);
-      if (noteFiles) Array.from(noteFiles).slice(0, 5).forEach((file) => body.append("attachments", file));
-      await request(`/api/grievances/${item._id}/internal-notes`, token, {
-        method: "POST",
-        body
-      });
-      setReply("");
+      if (USE_VERCEL_BLOB_UPLOADS) {
+        const result = await request(`/api/grievances/${item._id}/internal-notes`, token, {
+          method: "POST",
+          body: JSON.stringify({ text: reply })
+        });
+        noteSaved = true;
+        setReply("");
+        const note = result.grievance.internalNotes[result.grievance.internalNotes.length - 1];
+        if (noteFiles?.length) {
+          try {
+            await uploadAttachmentFiles(token, item._id, noteFiles, "internal_note", note._id);
+          } catch (reason) {
+            attachmentUploadFailed = true;
+            throw reason;
+          }
+        }
+      } else {
+        const body = new FormData();
+        body.append("text", reply);
+        if (noteFiles) Array.from(noteFiles).slice(0, 5).forEach((file) => body.append("attachments", file));
+        await request(`/api/grievances/${item._id}/internal-notes`, token, {
+          method: "POST",
+          body
+        });
+        noteSaved = true;
+        setReply("");
+      }
       setNoteFiles(null);
       await props.onRefresh();
       await loadHistory();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Note could not be saved.");
+      const message = reason instanceof Error ? reason.message : "The request failed.";
+      if (noteSaved && attachmentUploadFailed) {
+        try {
+          await props.onRefresh();
+          await loadHistory();
+        } catch (refreshReason) {
+          const refreshMessage = refreshReason instanceof Error ? refreshReason.message : "Refresh failed.";
+          setError(`Note saved, but attachments failed to upload and the latest view could not be refreshed: ${message} ${refreshMessage}`);
+          return;
+        }
+        setError(`Note saved, but one or more attachments failed to upload: ${message}`);
+      } else {
+        setError(noteSaved
+          ? `Note saved, but the latest view could not be refreshed: ${message}`
+          : `Note could not be saved: ${message}`);
+      }
     } finally {
       setBusy(false);
     }

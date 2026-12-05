@@ -1,6 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import bcrypt from "bcryptjs";
 import cors from "cors";
 import express from "express";
@@ -9,6 +11,8 @@ import jwt from "jsonwebtoken";
 import multer from "multer";
 import { DateTime } from "luxon";
 import mongoose from "mongoose";
+import { get, head } from "@vercel/blob";
+import { handleUpload } from "@vercel/blob/client";
 import { addWorkingDays, countPausedWorkingDays, deadlineFromSubmission, workingDaysBetween, TIME_ZONE } from "./calendar.js";
 import { serverNow } from "./clock.js";
 import { buildOfficerHandoffs, buildUserActivityHistory } from "./activity.js";
@@ -21,15 +25,50 @@ const serviceRole = process.env.SERVICE_ROLE ?? "monolith";
 if (!serviceRoles.includes(serviceRole)) {
   throw new Error(`Unsupported SERVICE_ROLE: ${serviceRole}.`);
 }
+const frontendOrigins = process.env.FRONTEND_ORIGIN?.split(",").map((origin) => origin.trim()).filter(Boolean) ?? [];
+if (process.env.VERCEL === "1") {
+  const missing = ["MONGODB_URI"].filter((key) => !process.env[key]);
+  if (!process.env.JWT_SECRET || Buffer.byteLength(process.env.JWT_SECRET) < 32) missing.push("JWT_SECRET (at least 32 characters)");
+  if (frontendOrigins.length === 0) missing.push("FRONTEND_ORIGIN");
+  if (missing.length > 0) throw new Error(`Missing or invalid Vercel API environment variables: ${missing.join(", ")}.`);
+}
 const jwtSecret = process.env.JWT_SECRET ?? "local-demo-secret-change-before-deployment";
-const uploadDirectory = path.resolve(process.env.UPLOAD_DIR ?? "./uploads");
+const uploadDirectory = path.resolve(process.env.UPLOAD_DIR ?? (process.env.VERCEL === "1" ? "/tmp/grievance-uploads" : "./uploads"));
 const databaseUnavailableMessage = "Database is temporarily unreachable. The API is retrying its MongoDB connection; please try again shortly.";
 fs.mkdirSync(uploadDirectory, { recursive: true });
 app.locals.ready = false;
-app.use(cors({ origin: process.env.FRONTEND_ORIGIN?.split(",") ?? "*", credentials: false }));
+app.use(cors({
+  origin: process.env.FRONTEND_ORIGIN ? frontendOrigins : "*",
+  credentials: false
+}));
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/auth/login", rateLimit({ windowMs: 6e4, limit: 20 }));
 const route = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
+let databaseConnection;
+async function connectServerlessDatabase() {
+  if (mongoose.connection.readyState === 1) {
+    app.locals.ready = true;
+    return;
+  }
+  if (!databaseConnection || mongoose.connection.readyState === 0) {
+    databaseConnection = mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 1e4 })
+      .then(() => {
+        app.locals.ready = true;
+      })
+      .catch((error) => {
+        databaseConnection = null;
+        app.locals.ready = false;
+        throw error;
+      });
+  }
+  await databaseConnection;
+}
+if (process.env.VERCEL === "1") {
+  app.use("/api", route(async (_req, _res, next) => {
+    await connectServerlessDatabase();
+    next();
+  }));
+}
 function requireAuth(req, res, next) {
   const token = req.header("authorization")?.replace(/^Bearer\s+/i, "");
   if (!token) {
@@ -120,9 +159,47 @@ function safeAttachment(file, user) {
     originalName: path.basename(file.originalname),
     mimeType: file.mimetype,
     size: file.size,
+    storageProvider: "local",
     uploadedBy: user.id,
     uploadedAt: /* @__PURE__ */ new Date()
   };
+}
+function parseBlobUploadPayload(value, authenticatedUserId) {
+  if (typeof value !== "string") return null;
+  try {
+    const payload = JSON.parse(value);
+    const allowedMimeTypes = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+    const originalName = typeof payload.originalName === "string"
+      ? payload.originalName.split(/[\\/]/).pop()?.trim()
+      : "";
+    if (!requireObjectId(payload.grievanceId)
+      || !requireObjectId(authenticatedUserId ?? payload.userId)
+      || !["grievance", "internal_note"].includes(payload.target)
+      || payload.target === "internal_note" && !requireObjectId(payload.noteId)
+      || !originalName
+      || originalName.length > 255
+      || !allowedMimeTypes.includes(payload.mimeType)) {
+      return null;
+    }
+    return { ...payload, originalName, userId: authenticatedUserId ?? payload.userId };
+  } catch {
+    return null;
+  }
+}
+async function streamAttachment(res, attachment) {
+  if (attachment.storageProvider !== "vercel_blob") return false;
+  const blob = await get(attachment.filename, { access: "private" });
+  if (!blob?.stream) return null;
+  res.type(attachment.mimeType);
+  res.attachment(attachment.originalName);
+  await pipeline(Readable.fromWeb(blob.stream), res);
+  return true;
+}
+function localAttachmentUpload(req, res, next) {
+  if (process.env.VERCEL === "1" && req.is("multipart/form-data")) {
+    return res.status(400).json({ error: "Use the secure direct-upload flow for attachments." });
+  }
+  return next();
 }
 function subjectSimilarity(left, right) {
   const a = new Set(left.toLowerCase().match(/[a-z0-9]+/g) ?? []);
@@ -164,6 +241,114 @@ app.use("/api", (_req, res, next) => {
   }
   return next();
 });
+app.post("/api/blob-upload", route(async (req, res) => {
+  const authorization = req.header("authorization")?.replace(/^Bearer\s+/i, "");
+  if (authorization) {
+    try {
+      const claims = jwt.verify(authorization, jwtSecret);
+      req.user = typeof claims === "object" ? claims : null;
+    } catch {
+      req.user = null;
+    }
+  }
+  if (req.body?.type === "blob.generate-client-token" && !req.user) {
+    return res.status(401).json({ error: "Session is invalid or expired. Please sign in again." });
+  }
+  if (!["blob.generate-client-token", "blob.upload-completed"].includes(req.body?.type)) {
+    return res.status(400).json({ error: "Invalid attachment upload request." });
+  }
+  const result = await handleUpload({
+    body: req.body,
+    request: req,
+    onBeforeGenerateToken: async (pathname, clientPayload) => {
+      const payload = parseBlobUploadPayload(clientPayload, req.user?.id);
+      if (!req.user || !payload || !/^attachments\/[0-9a-f-]{36}$/i.test(pathname)) {
+        throw new Error("Attachment upload details are invalid.");
+      }
+      const uploader = await User.findById(payload.userId).select("active").lean();
+      if (!uploader?.active) throw new Error("An active account is required to upload attachments.");
+      const grievance = await Grievance.findById(payload.grievanceId);
+      if (!grievance || !canAccessGrievance(req.user, grievance.companyId, String(grievance.currentOfficerId))) {
+        throw new Error("Grievance not found.");
+      }
+      if (payload.target === "internal_note") {
+        if (!isOfficer(req.user.role) || !grievance.internalNotes.id(payload.noteId)) {
+          throw new Error("Internal note not found.");
+        }
+      }
+      return {
+        allowedContentTypes: [payload.mimeType],
+        maximumSizeInBytes: 10 * 1024 * 1024,
+        addRandomSuffix: true,
+        tokenPayload: JSON.stringify(payload)
+      };
+    },
+    onUploadCompleted: async ({ blob, tokenPayload }) => {
+      const payload = parseBlobUploadPayload(tokenPayload);
+      if (!payload) throw new Error("Attachment upload metadata is invalid.");
+      const [uploader, grievance, blobMetadata] = await Promise.all([
+        User.findById(payload.userId).select("name role companyId active").lean(),
+        Grievance.findById(payload.grievanceId),
+        head(blob.pathname, { access: "private" })
+      ]);
+      if (!uploader?.active || !grievance
+        || !canAccessGrievance(
+          { id: String(uploader._id), role: uploader.role, companyId: uploader.companyId },
+          grievance.companyId,
+          String(grievance.currentOfficerId)
+        )) {
+        throw new Error("The uploader no longer has access to this grievance.");
+      }
+      const actor = {
+        id: String(uploader._id),
+        name: uploader.name,
+        role: uploader.role,
+        companyId: uploader.companyId
+      };
+      const attachment = {
+        filename: blob.pathname,
+        originalName: payload.originalName,
+        mimeType: blob.contentType,
+        size: blobMetadata.size,
+        storageProvider: "vercel_blob",
+        uploadedBy: uploader._id,
+        uploadedAt: await serverNow()
+      };
+      if (payload.target === "internal_note") {
+        if (!isOfficer(actor.role)) throw new Error("Internal note not found.");
+        const note = grievance.internalNotes.id(payload.noteId);
+        if (!note) throw new Error("Internal note not found.");
+        if (note.attachments.some((item) => item.filename === blob.pathname)) return;
+        note.attachments.push(attachment);
+        await grievance.save();
+        await recordAudit(
+          grievance._id,
+          actor,
+          "internal_note_added",
+          "internalNotes",
+          null,
+          [payload.originalName],
+          attachment.uploadedAt
+        );
+        return;
+      }
+      if (grievance.attachments.some((item) => item.filename === blob.pathname)) return;
+      const previousCount = grievance.attachments.length;
+      grievance.attachments.push(attachment);
+      await grievance.save();
+      await recordAudit(
+        grievance._id,
+        actor,
+        "attachment_added",
+        "attachments",
+        previousCount,
+        [payload.originalName],
+        attachment.uploadedAt
+      );
+    }
+  });
+  return res.json(result);
+}));
 app.post("/api/auth/login", route(async (req, res) => {
   const email = typeof req.body.email === "string" ? req.body.email.trim().toLowerCase() : "";
   const password = typeof req.body.password === "string" ? req.body.password : "";
@@ -479,7 +664,7 @@ app.post("/api/grievances/:id/actions", requireAuth, route(async (req, res) => {
   ]);
   return res.json({ grievance: toClientGrievance(grievance.toObject(), req.user) });
 }));
-app.post("/api/grievances/:id/internal-notes", requireAuth, requireRole("officer_l1", "officer_l2", "officer_l3", "admin"), upload.array("attachments", 5), route(async (req, res) => {
+app.post("/api/grievances/:id/internal-notes", requireAuth, requireRole("officer_l1", "officer_l2", "officer_l3", "admin"), localAttachmentUpload, upload.array("attachments", 5), route(async (req, res) => {
   if (!requireObjectId(req.params.id)) return res.status(400).json({ error: "Invalid grievance id." });
   const text = typeof req.body.text === "string" ? req.body.text.trim() : "";
   if (text.length < 2) return res.status(400).json({ error: "Internal note text is required." });
@@ -519,9 +704,12 @@ app.get("/api/grievances/:id/internal-notes/:noteId/attachments/:attachmentId", 
   const note = grievance.internalNotes.find((item) => String(item._id) === req.params.noteId);
   const attachment = note?.attachments.find((item) => String(item._id) === req.params.attachmentId);
   if (!attachment) return res.status(404).json({ error: "Attachment not found." });
+  const blobResult = await streamAttachment(res, attachment);
+  if (blobResult === null) return res.status(404).json({ error: "Attachment not found." });
+  if (blobResult) return res;
   return res.download(path.join(uploadDirectory, path.basename(attachment.filename)), path.basename(attachment.originalName));
 }));
-app.post("/api/grievances/:id/attachments", requireAuth, upload.array("attachments", 5), route(async (req, res) => {
+app.post("/api/grievances/:id/attachments", requireAuth, localAttachmentUpload, upload.array("attachments", 5), route(async (req, res) => {
   if (!requireObjectId(req.params.id)) return res.status(400).json({ error: "Invalid grievance id." });
   const grievance = await Grievance.findById(req.params.id);
   if (!grievance || !canAccessGrievance(req.user, grievance.companyId, String(grievance.currentOfficerId))) return res.status(404).json({ error: "Grievance not found." });
@@ -548,6 +736,9 @@ app.get("/api/grievances/:id/attachments/:attachmentId", requireAuth, route(asyn
   if (!grievance || !canAccessGrievance(req.user, grievance.companyId, String(grievance.currentOfficerId))) return res.status(404).json({ error: "Attachment not found." });
   const attachment = grievance.attachments.find((item) => String(item._id) === req.params.attachmentId);
   if (!attachment) return res.status(404).json({ error: "Attachment not found." });
+  const blobResult = await streamAttachment(res, attachment);
+  if (blobResult === null) return res.status(404).json({ error: "Attachment not found." });
+  if (blobResult) return res;
   return res.download(path.join(uploadDirectory, path.basename(attachment.filename)), path.basename(attachment.originalName));
 }));
 app.get("/api/grievances/:id/history", requireAuth, route(async (req, res) => {
@@ -633,7 +824,7 @@ app.get("/api/dashboard", requireAuth, requireRole("officer_l1", "officer_l2", "
     const transfers = await AuditEvent.find({
       action: "escalated",
       field: "currentOfficerId",
-      oldValue: req.user.id
+      oldValue: { $in: [req.user.id, new mongoose.Types.ObjectId(req.user.id)] }
     }).sort({ at: -1 }).limit(50).lean();
     if (transfers.length > 0) {
       const grievanceIds = [...new Set(transfers.map((event) => String(event.grievanceId)))];
@@ -736,6 +927,20 @@ app.get("/api/admin/test-clock", requireAuth, requireRole("admin"), route(async 
   }
   const value = await Setting.findOne({ key: "testClock" }).lean();
   return res.json({ now: value?.value instanceof Date ? value.value : /* @__PURE__ */ new Date() });
+}));
+app.post("/api/cron/sla", route(async (req, res) => {
+  const expected = process.env.CRON_SECRET;
+  if (!expected || Buffer.byteLength(expected) < 32) {
+    return res.status(503).json({ error: "SLA scheduler secret must be configured with at least 32 characters." });
+  }
+  const supplied = req.header("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
+  const expectedBuffer = Buffer.from(expected);
+  const suppliedBuffer = Buffer.from(supplied);
+  if (expectedBuffer.length !== suppliedBuffer.length || !timingSafeEqual(expectedBuffer, suppliedBuffer)) {
+    return res.status(401).json({ error: "SLA scheduler authorization failed." });
+  }
+  const scheduler = await processDueGrievances();
+  return res.json({ scheduler });
 }));
 app.put("/api/admin/test-clock", requireAuth, requireRole("admin"), route(async (req, res) => {
   if (process.env.ENABLE_TEST_CLOCK !== "true" || process.env.NODE_ENV === "production") {

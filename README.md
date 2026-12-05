@@ -23,6 +23,7 @@ The portal turns contractor letters and emails into a routed, auditable workflow
 - [Roles and permissions](#roles-and-permissions)
 - [SLA rules](#sla-calendar-and-escalation)
 - [API map](#api-map)
+- [Free-tier Vercel deployment](#free-tier-vercel-deployment)
 - [Configuration](#configuration)
 - [Tests and quality checks](#tests-and-quality-checks)
 - [Troubleshooting](#troubleshooting)
@@ -165,7 +166,7 @@ flowchart TD
 | Persistence | MongoDB, Mongoose | 7, 8.9 | Grievances, routing, users, audit, and outbox |
 | SLA calendar | Luxon | 3.5 | Working-day calculations in `Asia/Kolkata` |
 | Background work | node-cron | 4.6 | Independent SLA worker with minute polling and startup catch-up |
-| Attachments | Multer | 2.0 | Validated uploads to local or Docker storage |
+| Attachments | Multer, Vercel Blob | 2.0, 2.9 | Validated local uploads or private hosted object storage |
 | Tests | Jest | 29.7 | Calendar, privacy, and scheduler coverage |
 | Local environment | Docker Compose | Compose | One-command MongoDB, gateway, four API services, and web startup |
 
@@ -176,6 +177,7 @@ flowchart TD
 - Grievances retain a **routing snapshot** at submission. Updating a route affects new cases, not cases already in progress.
 - Deadline polling uses conditional database updates, so concurrent API instances cannot claim the same escalation transition twice. Deadlines are persisted, allowing the scheduler to catch up after a restart.
 - Internal notes and their attachments are separate from contractor-visible messages and files. Contractor responses redact private notes and routing identifiers.
+- Local and Docker runs store files on disk; hosted Vercel runs send files directly to a private Blob store and proxy authorized downloads through the API.
 - Email is represented as an outbox channel; this demo does not connect to an email provider. In-app messages appear in **Notifications**.
 - See the [detailed architecture and component map](docs/architecture.md).
 
@@ -298,6 +300,28 @@ All endpoints except health and login require a bearer token unless marked other
 | `GET /api/dashboard` | Officer or admin | Load operational metrics and former-assignee handoff summaries |
 | `/api/admin/holidays`, `/api/admin/routing`, `/api/admin/users`, `/api/admin/packages` | Admin | Manage project configuration |
 | `/api/admin/test-clock` | Admin in development | Read, set, or clear the simulated server time |
+| `POST /api/cron/sla` | GitHub Actions secret | Process due SLA deadlines |
+
+## Free-tier single-project Vercel deployment
+
+The frontend and API are deployed together in **one Vercel project** rooted at the repository root. Vercel serves the Vite build from `public/` and routes API requests to the Express application. MongoDB and private attachments remain external services; GitHub Actions invokes the SLA endpoint every five minutes. Vercel does not start the in-process scheduler or seed demo users.
+
+This is a no-paid-service setup only while each provider's free plan and quotas remain available. [Vercel Hobby is for personal, non-commercial use](https://vercel.com/docs/plans/hobby); confirm the current terms before using it for a business. [Atlas](https://www.mongodb.com/pricing), [Blob](https://vercel.com/docs/vercel-blob/usage-and-pricing), and [GitHub Actions](https://docs.github.com/en/billing/managing-billing-for-your-products/managing-billing-for-github-actions) limits can change. This repository is public, so standard GitHub-hosted workflow runners are free under current GitHub Actions rules; a five-minute schedule on a private repository may consume more than the included monthly minutes. [GitHub may delay scheduled runs](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#schedule), so an SLA check can run later than its five-minute interval.
+
+1. Create a free MongoDB Atlas cluster and a dedicated database user restricted to this app's database. Add a network rule that permits the API to connect. Vercel Hobby does not provide a fixed outbound IP by default; avoid broad `0.0.0.0/0` access for sensitive production data. If a class demo requires it, use a unique strong database password and grant the database user only the required database permissions.
+2. To consolidate existing web and API Vercel projects, keep the API project that already has `MONGODB_URI` and change its **Root Directory** to the repository root (`.`). Select **Express** as the **Framework Preset**. This retains that project's environment variables; do not delete the old web project until the consolidated deployment works. The root [vercel.json](./vercel.json) selects the `vercel-build` command, which builds the web app and copies it into Vercel's static `public/` directory. Leave Output Directory at its default. Use Node.js 22.
+3. Configure Production environment variables in this same project:
+   - `MONGODB_URI`: the Atlas connection string. If it is already set in this Vercel project's Production environment, keep the existing value; a local `.env` value is not automatically uploaded.
+   - `JWT_SECRET`: a unique random value of at least 32 characters.
+   - `CRON_SECRET`: a different unique random value of at least 32 characters.
+   - `FRONTEND_ORIGIN`: this project's exact deployed `https://...vercel.app` origin. Separate multiple allowed origins with commas.
+   - `VITE_USE_VERCEL_BLOB`: `true`, so the browser uploads files directly to Blob instead of temporary function storage.
+   Do not set `SERVICE_ROLE`. Leave `VITE_API_URL` unset for the hosted app; it will call the API on the same origin. Do not prefix any server secret with `VITE_`.
+4. In the Vercel project's **Storage** section, create a **private** Blob store and connect it to this project. Select **Add a read-write token env var to this connection** so `BLOB_READ_WRITE_TOKEN` is configured. Never make grievance attachments public. The app keeps the existing limit of five files per request and 10 MB per file.
+5. Add repository Actions secrets named `VERCEL_API_URL` (the single project's origin) and `CRON_SECRET` (the same value configured in Vercel). The checked-in `SLA deadline checks` workflow invokes `POST /api/cron/sla` every five minutes and can also be run manually from the Actions tab. Scheduled workflows run from the default branch. Never put either secret in source code or a workflow file.
+6. To seed a new demo database, run `npm run seed` from a trusted local checkout with `MONGODB_URI` set to Atlas and `DEMO_PASSWORD` set to a unique strong password. This seeds demo accounts and sample grievances; do not run it against a database containing real user data. The scheduler only processes deadlines after the workflow is configured.
+
+Before entering billing details, check each provider's current free-plan usage and spending controls. Vercel Blob quota exhaustion can prevent file access or uploads, and MongoDB Atlas free clusters have limited capacity. Do not upgrade a plan or cluster if maintaining a zero-cost deployment is required.
 
 ## Configuration
 
@@ -310,10 +334,12 @@ Copy `.env.example` to `.env` for local development. Do not commit the real `.en
 | `SERVICE_ROLE` | `monolith` | Optional API process role: `auth`, `grievance`, `notifications`, or `sla`; Compose sets this per service |
 | `MONGODB_URI` | `mongodb://localhost:27017/grievances` | Local MongoDB or an Atlas connection string |
 | `JWT_SECRET` | `replace-this-with-a-long-random-secret` | Use a long, unique secret outside the local demo |
+| `CRON_SECRET` | Not set | Required only when invoking the protected hosted SLA endpoint; use at least 32 random characters |
 | `UPLOAD_DIR` | `./uploads` | Attachment storage directory |
 | `FRONTEND_ORIGIN` | `http://localhost:5173` | Allowed web origin |
 | `ENABLE_TEST_CLOCK` | `true` | Enables the development-only test clock |
-| `VITE_API_URL` | `http://localhost:3000` | Optional web app API origin; set in `apps/web/.env` or the Vite process environment |
+| `VITE_API_URL` | `http://localhost:3000` | Optional API origin; local development defaults to port 3000, hosted same-origin deployment leaves this unset |
+| `VITE_USE_VERCEL_BLOB` | `false` | Set to `true` in Vercel to upload files directly to private Blob storage |
 
 ### MongoDB Atlas checklist
 
@@ -337,7 +363,7 @@ The Jest suite covers:
 
 - Working-day calculations for holidays, Saturdays, after-cutoff submissions, and paused clocks
 - Contractor/company authorization and private-note/routing privacy boundaries
-- Conditional escalation claims when scheduler runs compete
+- Conditional escalation claims when scheduler runs compete and authentication for the hosted SLA endpoint
 
 The frontend is production-built with Vite. The application source is plain JavaScript and JSX; no TypeScript compiler or type definitions are required. Browser end-to-end coverage is not currently included.
 
@@ -348,6 +374,8 @@ The frontend is production-built with Vite. The application source is plain Java
 | `apps/web/src/` | React JSX portal screens, client-side API calls, and styles |
 | `apps/gateway/src/server.js` | Public API gateway and health aggregation |
 | `apps/api/src/app.js` | API routes guarded by the selected service role |
+| `src/index.mjs` | Unified Vercel Express entrypoint for frontend static assets and API routes |
+| `scripts/copy-web-build.mjs` | Copies the Vite build into Vercel's static `public/` directory |
 | `apps/api/src/service-roles.js` | Maps API routes to their owning service |
 | `apps/api/src/calendar.js` | IST working-day and SLA deadline calculations |
 | `apps/api/src/scheduler.js` | SLA service escalation, final breach, and auto-close processing |
