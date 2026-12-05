@@ -16,6 +16,7 @@ The portal turns contractor letters and emails into a routed, auditable workflow
 - [Quick start](#quick-start)
 - [Demo accounts](#demo-accounts)
 - [Guided demo](#guided-demo)
+- [Screenshots and presentation](#screenshots-and-presentation)
 - [Architecture](#architecture-at-a-glance)
 - [Data model](#data-model)
 - [Project layout](#project-layout)
@@ -118,6 +119,20 @@ These are demo credentials, not production credentials. Replace them and set a s
 The demo holiday list includes **Monday, December 7, 2026**. Set the test clock to **Friday, December 4, 2026 at 17:00 IST**, submit a grievance, and inspect its Level 1 acknowledgement deadline: **Tuesday, December 8 at 17:00 IST**. Place the grievance in **Awaiting contractor**, advance the clock over two working days, reply as the contractor, and check that the deadline moves forward by exactly two working days.
 
 To exercise escalation, advance beyond the current deadline. Changing the development test clock triggers an immediate SLA check; the regular minute poll and startup catch-up remain active. Repeating the check must not duplicate an escalation.
+
+## Screenshots and presentation
+
+The screenshots show the hosted contractor portal with a fictional showcase grievance.
+
+### Contractor dashboard
+
+![Contractor dashboard](docs/screenshots/contractor-overview.png)
+
+### Showcase grievance
+
+![Showcase grievance detail](docs/screenshots/grievance-detail.png)
+
+Download the [final PowerPoint presentation](docs/presentation/Rodic-Grievance-Portal-Final.pptx) or [PDF](docs/presentation/Rodic-Grievance-Portal-Final.pdf).
 
 ## Architecture at a glance
 
